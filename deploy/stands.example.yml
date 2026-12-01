@@ -1,0 +1,13 @@
+# The lab's topology: which stands there are and how to start a run on each.
+# Copy to stands.yml beside limits.yml (the real file is not committed).
+# One section per stand. An empty starter switches a stand off.
+docker:
+  starter:                                # off
+  slots: 1
+  priority: 1
+  default: yes                            # runs without a `where` are counted here
+local:
+  starter: http://host.docker.internal:8091/api/run
+  slots: 1
+  priority: 2
+  where: local
