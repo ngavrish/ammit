@@ -80,9 +80,9 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	                 WHERE e.run = r.run AND e.kind = 'run_start' LIMIT 1), '')
 	               FROM runs r WHERE r.finished IS NULL AND r.started > ?`, since); err == nil {
 		for runRows.Next() {
-			var where string
-			if runRows.Scan(&where) == nil {
-				busy[standOfRun(stands, where)]++
+			var reportedWhere string
+			if runRows.Scan(&reportedWhere) == nil {
+				busy[standOfRun(stands, reportedWhere)]++
 			}
 		}
 		_ = runRows.Err()
@@ -224,9 +224,9 @@ func standOfPayload(stands []Stand, payload string) string {
 	if place, _ := p["place"].(string); standByName(stands, place).Name != "" {
 		return place
 	}
-	if where, _ := p["where"].(string); where != "" {
+	if requestedWhere, _ := p["where"].(string); requestedWhere != "" {
 		for _, candidate := range stands {
-			if candidate.Where == where {
+			if candidate.Where == requestedWhere {
 				return candidate.Name
 			}
 		}

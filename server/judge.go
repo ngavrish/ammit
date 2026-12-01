@@ -730,14 +730,14 @@ func whereOf(payload string) string {
 func hostRun(run string) bool {
 	mu.Lock()
 	defer mu.Unlock()
-	var where string
+	var reportedWhere string
 	settleScan(db.QueryRow(`SELECT coalesce(max(`+whereOf("payload")+`), '') FROM events
-	               WHERE run = ? AND kind = 'run_start'`, run).Scan(&where))
-	if where == "" {
+	               WHERE run = ? AND kind = 'run_start'`, run).Scan(&reportedWhere))
+	if reportedWhere == "" {
 		return false
 	}
 	for _, candidate := range loadStands() {
-		if candidate.Where == where {
+		if candidate.Where == reportedWhere {
 			return true
 		}
 	}

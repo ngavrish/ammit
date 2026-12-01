@@ -66,10 +66,10 @@ func standsOf(conf Config) []Stand {
 	return stands
 }
 
-func standOfRun(stands []Stand, where string) string {
+func standOfRun(stands []Stand, reportedWhere string) string {
 	fallback := ""
 	for _, candidate := range stands {
-		if where != "" && candidate.Where == where {
+		if reportedWhere != "" && candidate.Where == reportedWhere {
 			return candidate.Name
 		}
 		if candidate.Default {
