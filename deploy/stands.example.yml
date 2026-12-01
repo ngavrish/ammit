@@ -7,4 +7,4 @@ local:
   starter: http://host.docker.internal:PORT/api/run
   slots: 1
   priority: 2
-  where: local
+  tag: local

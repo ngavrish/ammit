@@ -11,7 +11,7 @@ type Stand struct {
 	Starter  string
 	Slots    float64
 	Priority float64
-	Where    string
+	Tag      string
 	Default  bool
 }
 
@@ -37,14 +37,14 @@ func legacyStands(limits Config) Config {
 	}
 	return Config{
 		"docker": {"starter": limits.str("context", "starter", ""), "slots": slots, "priority": "1", "default": "yes"},
-		"local":  {"starter": limits.str("context", "host_starter", ""), "slots": "1", "priority": "2", "where": "local"},
+		"local":  {"starter": limits.str("context", "host_starter", ""), "slots": "1", "priority": "2", "tag": "local"},
 	}
 }
 
 func standsOf(conf Config) []Stand {
 	stands := make([]Stand, 0, len(conf))
 	for standName, section := range conf {
-		candidate := Stand{Name: standName, Starter: section["starter"], Slots: 1, Where: section["where"]}
+		candidate := Stand{Name: standName, Starter: section["starter"], Slots: 1, Tag: section["tag"]}
 		if count, err := strconv.ParseFloat(section["slots"], 64); err == nil {
 			candidate.Slots = count
 		}
@@ -66,10 +66,10 @@ func standsOf(conf Config) []Stand {
 	return stands
 }
 
-func standOfRun(stands []Stand, reportedWhere string) string {
+func standOfRun(stands []Stand, runTag string) string {
 	fallback := ""
 	for _, candidate := range stands {
-		if reportedWhere != "" && candidate.Where == reportedWhere {
+		if runTag != "" && candidate.Tag == runTag {
 			return candidate.Name
 		}
 		if candidate.Default {
