@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Two synthetic runs, posted through the Python client, for the live check.
 
 The numbers are chosen to be checked by hand: the implementing phase does two
@@ -18,7 +19,6 @@ import os
 import sys
 import time
 import urllib.error
-import urllib.request
 
 import ammit
 
@@ -35,7 +35,7 @@ _EXPECT_A_TURNS = 4
 _EXPECT_B_TURNS = 5
 
 
-def calls(run: ammit.Run, phase: str, agent: str, spec: list[tuple[str, dict]]) -> None:
+def calls(run: ammit.Run, phase: str, agent: str, spec: list[tuple[str, dict[str, str]]]) -> None:
     """Tool calls, as the runner reports them: the tool and what it was given.
 
     The server classifies them - search, read, write, test, map, cli, other -
@@ -71,7 +71,7 @@ def build_a() -> None:
     # run's own start, not on now: the gap is measured to the run's first
     # event, and now-300 came out as 299.9 whenever the calls above took 0.1s.
     ammit.send("log", run=A_RUN, phase="testing", agent="tester", level="text",
-               text="bringing the environment up", at=run._t0 - _IDLE_GAP_SECONDS)
+               text="bringing the environment up", at=run.started_at - _IDLE_GAP_SECONDS)
     run.document("map", "the framework map: a chartreuse thread through every step "
                         "definition, and the scenarios that reach it", phase="implementing")
     run.finish("PASS", "the live check's first run")
@@ -105,10 +105,9 @@ def build_b() -> None:
 def settled() -> bool:
     """True once the server has both runs whole."""
     url = f"{ammit.endpoint()}/compare?a={A_RUN}&b={B_RUN}"
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    req = ammit.HttpRequest(url, headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=5) as response:
-            summary = json.loads(response.read())
+        summary: dict[str, dict[str, dict[str, object]]] = json.loads(ammit.fetch(req, 5))
     except (urllib.error.URLError, OSError, ValueError):
         return False
     totals = summary.get("totals", {})

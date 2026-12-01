@@ -338,7 +338,7 @@ func serveUI(mux *http.ServeMux, confPath, chartsURL string) {
 	limits := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		page := strings.ReplaceAll(pageHTML(), "{{charts}}", chartsURL)
-		io.WriteString(w, strings.ReplaceAll(page, "{{titles}}", limitTitlesJS()))
+		logWrite(io.WriteString(w, strings.ReplaceAll(page, "{{titles}}", limitTitlesJS())))
 	}
 	mux.HandleFunc("GET /ammit/limits", limits)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
@@ -352,13 +352,13 @@ func serveUI(mux *http.ServeMux, confPath, chartsURL string) {
 	})
 
 	mux.HandleFunc("GET /limits.yml", func(w http.ResponseWriter, r *http.Request) {
-		limitsYAML, err := os.ReadFile(confPath)
+		limitsYAML, err := os.ReadFile(filepath.Clean(confPath))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Write(limitsYAML)
+		logWrite(w.Write(limitsYAML))
 	})
 
 	// The whole file, for what fields cannot say: a new command, a renamed
@@ -407,7 +407,7 @@ func serveUI(mux *http.ServeMux, confPath, chartsURL string) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		before, err := os.ReadFile(confPath)
+		before, err := os.ReadFile(filepath.Clean(confPath))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -561,7 +561,7 @@ const runCeiling = 14400
 func limitsBroken(confPath, after string) []string {
 	next := parseConfig(after)
 	var out []string
-	if current, err := os.ReadFile(confPath); err == nil {
+	if current, err := os.ReadFile(filepath.Clean(confPath)); err == nil {
 		for section, keys := range parseConfig(string(current)) {
 			for field := range keys {
 				if _, ok := next[section][field]; !ok {

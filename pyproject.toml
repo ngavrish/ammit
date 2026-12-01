@@ -47,3 +47,7 @@ no_error_summary = true
 color_output = false
 show_error_codes = true
 files = ["src", "tools"]
+
+[[tool.mypy.overrides]]
+module = ["comment_lint", "naming_lint", "live_fixture"]
+disallow_any_expr = true

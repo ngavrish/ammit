@@ -77,7 +77,7 @@ func phaseStarts(run, phase, attemptPhase string) map[string]int {
 	if err != nil {
 		return nil
 	}
-	defer startRows.Close()
+	defer func() { logClose(startRows.Close()) }()
 	starts := map[string]int{}
 	for startRows.Next() {
 		var branch string
@@ -121,8 +121,8 @@ func lapsJudged(run, rule, subject string) bool {
 	mu.Lock()
 	defer mu.Unlock()
 	var n int
-	db.QueryRow(`SELECT count(*) FROM judgements WHERE run=? AND rule=? AND subject=?`,
-		run, rule, subject).Scan(&n)
+	settleScan(db.QueryRow(`SELECT count(*) FROM judgements WHERE run=? AND rule=? AND subject=?`,
+		run, rule, subject).Scan(&n))
 	return n > 0
 }
 

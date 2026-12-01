@@ -57,7 +57,7 @@ func recentTickets() []string {
 	if err != nil {
 		return nil
 	}
-	defer nameRows.Close()
+	defer func() { logClose(nameRows.Close()) }()
 	var out []string
 	for nameRows.Next() {
 		var n string
@@ -72,13 +72,13 @@ func recentTickets() []string {
 func keepOne(ticket string, conf Config) {
 	mu.Lock()
 	var busy int
-	db.QueryRow(`SELECT (SELECT count(*) FROM runs WHERE name=? AND finished IS NULL)
+	settleScan(db.QueryRow(`SELECT (SELECT count(*) FROM runs WHERE name=? AND finished IS NULL)
 	                  + (SELECT count(*) FROM queue WHERE name=? AND state IN ('waiting','running'))`,
-		ticket, ticket).Scan(&busy)
+		ticket, ticket).Scan(&busy))
 	var run, verdict, summary string
-	db.QueryRow(`SELECT run, coalesce(verdict,''), coalesce(summary,'') FROM runs
+	settleScan(db.QueryRow(`SELECT run, coalesce(verdict,''), coalesce(summary,'') FROM runs
 	             WHERE name=? AND finished IS NOT NULL ORDER BY started DESC LIMIT 1`,
-		ticket).Scan(&run, &verdict, &summary)
+		ticket).Scan(&run, &verdict, &summary))
 	mu.Unlock()
 	if busy > 0 || run == "" {
 		return
@@ -186,9 +186,9 @@ func handToFixer(ticket string, f *runFacts, phase string, conf Config) bool {
 	}
 	var prev, verdict string
 	mu.Lock()
-	db.QueryRow(`SELECT run, coalesce(verdict,'') FROM runs
+	settleScan(db.QueryRow(`SELECT run, coalesce(verdict,'') FROM runs
 	             WHERE name=? AND finished IS NOT NULL AND run<>? AND started < ?
-	             ORDER BY started DESC LIMIT 1`, ticket, f.run, f.started).Scan(&prev, &verdict)
+	             ORDER BY started DESC LIMIT 1`, ticket, f.run, f.started).Scan(&prev, &verdict))
 	mu.Unlock()
 	if prev == "" || strings.ToUpper(verdict) != "BLOCKED" {
 		return false
@@ -262,11 +262,11 @@ func refusedResumes(ticket, run string) int {
 	mu.Lock()
 	defer mu.Unlock()
 	var n int
-	db.QueryRow(`SELECT count(*) FROM ticket_actions WHERE ticket=? AND run=? AND owner='keeper'
+	settleScan(db.QueryRow(`SELECT count(*) FROM ticket_actions WHERE ticket=? AND run=? AND owner='keeper'
 	               AND kind='resume' AND state='failed'
 	               AND opened > coalesce((SELECT max(opened) FROM ticket_actions WHERE ticket=?
 	                 AND run=? AND owner='keeper' AND kind='resume' AND state='done'), 0)`,
-		ticket, run, ticket, run).Scan(&n)
+		ticket, run, ticket, run).Scan(&n))
 	return n
 }
 
@@ -280,8 +280,8 @@ func alertRefusedOnce(ticket, run string, conf Config) {
 	wdSetMeta(refusedKey, wdNow())
 	var why string
 	mu.Lock()
-	db.QueryRow(`SELECT coalesce(why,'') FROM ticket_actions WHERE ticket=? AND run=? AND owner='keeper'
-	               AND kind='resume' AND state='failed' ORDER BY opened DESC LIMIT 1`, ticket, run).Scan(&why)
+	settleScan(db.QueryRow(`SELECT coalesce(why,'') FROM ticket_actions WHERE ticket=? AND run=? AND owner='keeper'
+	               AND kind='resume' AND state='failed' ORDER BY opened DESC LIMIT 1`, ticket, run).Scan(&why))
 	mu.Unlock()
 	note := fmt.Sprintf("keeper: %s cannot be resumed - the last three resumes of run %s were refused "+
 		"without becoming a run; the keeper stops asking until a run of it starts. Last refusal: %s",

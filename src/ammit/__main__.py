@@ -18,9 +18,8 @@ import json
 import sys
 import urllib.error
 import urllib.parse
-import urllib.request
 
-from . import endpoint
+from . import HttpRequest, endpoint, fetch
 
 USAGE = """usage:
   ammit compare RUN_A RUN_B [--by phase|agent] [--json] [--url URL]
@@ -57,7 +56,7 @@ def _flags(argv: list[str]) -> tuple[list[str], dict[str, str]]:
     return positional, named
 
 
-def _get(path: str, query: dict[str, str], as_json: bool) -> str:
+def _get(path: str, query: dict[str, str], *, as_json: bool) -> str:
     """One GET, and a readable failure rather than a traceback.
 
     The client half of this package never raises at the caller; a command-line
@@ -65,10 +64,9 @@ def _get(path: str, query: dict[str, str], as_json: bool) -> str:
     """
     url = f"{endpoint()}{path}?{urllib.parse.urlencode(query)}"
     accept = "application/json" if as_json else "text/plain"
-    req = urllib.request.Request(url, headers={"Accept": accept}, method="GET")
+    req = HttpRequest(url, headers={"Accept": accept}, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
-            reply: str = response.read().decode("utf-8", "replace")
+        reply = fetch(req, 30).decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace").strip()
         raise SystemExit(f"ammit: {exc.code} from {url}\n{detail}") from exc
@@ -88,7 +86,7 @@ def _compare(argv: list[str]) -> int:
     query = {"a": positional[0], "b": positional[1]}
     if named.get("by"):
         query["by"] = named["by"]
-    print(_get("/compare", query, "json" in named), end="")
+    print(_get("/compare", query, as_json="json" in named), end="")
     return _OK
 
 
@@ -102,7 +100,7 @@ def _search(argv: list[str]) -> int:
     for filter_name in ("run", "kind", "limit"):
         if named.get(filter_name):
             query[filter_name] = named[filter_name]
-    print(_get("/search", query, "json" in named), end="")
+    print(_get("/search", query, as_json="json" in named), end="")
     return _OK
 
 

@@ -49,8 +49,9 @@ func sampleMachine(match string) []sample {
 		}
 		return nil
 	}
-	var taken []sample
-	for _, statsLine := range strings.Split(strings.TrimSpace(string(stats)), "\n") {
+	statsLines := strings.Split(strings.TrimSpace(string(stats)), "\n")
+	taken := make([]sample, 0, len(statsLines))
+	for _, statsLine := range statsLines {
 		cols := strings.Split(statsLine, "\t")
 		if len(cols) < 5 {
 			continue
@@ -123,13 +124,21 @@ func percent(text string) float64 {
 func netProbe(host string) (float64, bool) {
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	started := time.Now()
-	conn, err := tls.DialWithDialer(&dialer, "tcp", host,
-		&tls.Config{ServerName: strings.Split(host, ":")[0]})
+	tlsDialer := tls.Dialer{
+		NetDialer: &dialer,
+		Config: &tls.Config{
+			ServerName: strings.Split(host, ":")[0],
+			MinVersion: tls.VersionTLS12,
+		},
+	}
+	conn, err := tlsDialer.DialContext(context.Background(), "tcp", host)
 	elapsedMs := float64(time.Since(started).Microseconds()) / 1000
 	if err != nil {
 		return elapsedMs, false
 	}
-	conn.Close()
+	if closed := conn.Close(); closed != nil {
+		log.Printf("ammit: closing the probe connection failed: %v", closed)
+	}
 	return elapsedMs, true
 }
 

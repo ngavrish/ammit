@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -94,7 +95,7 @@ func anchored(value string, anchors map[string]string) string {
 }
 
 func loadConfig(path string) Config {
-	limitsYAML, err := os.ReadFile(path)
+	limitsYAML, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return Config{}
 	}

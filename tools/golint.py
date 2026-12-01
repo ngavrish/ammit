@@ -33,7 +33,7 @@ _RUN_TIMEOUT_S = 600
 _PINNED = "2.6.2"
 
 
-def _counts() -> tuple:
+def _counts() -> tuple[dict[str, int] | None, str]:
     """Findings per linter, or None with a reason when the tool is absent."""
     # The version matters: a baseline taken with one release and checked with
     # another differs by rules that came and went, and the ratchet then reds on
@@ -50,7 +50,7 @@ def _counts() -> tuple:
         subprocess.run([exe, "run", f"--output.json.path={report_path}", "--max-same-issues=0",
                         "--max-issues-per-linter=0", "./..."],
                        capture_output=True, text=True, cwd=MODULE,
-                       timeout=_RUN_TIMEOUT_S)
+                       timeout=_RUN_TIMEOUT_S, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"golangci-lint did not run: {exc}"
     try:
@@ -59,11 +59,11 @@ def _counts() -> tuple:
     except (OSError, ValueError) as exc:
         return None, f"golangci-lint wrote no report: {exc}"
     ver = subprocess.run([exe, "version"], capture_output=True, text=True,
-                         timeout=60).stdout
+                         timeout=60, check=False).stdout
     if _PINNED not in ver:
         print(f"  note    golangci-lint is not {_PINNED}; the baseline was "
               f"taken with that version and the counts will not line up")
-    counts: dict = {}
+    counts: dict[str, int] = {}
     for issue in report.get("Issues") or []:
         linter = issue.get("FromLinter") or "?"
         counts[linter] = counts.get(linter, 0) + 1

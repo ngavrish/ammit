@@ -175,7 +175,7 @@ func serveTickets(mux *http.ServeMux, path string) {
 	var mu sync.Mutex
 	load := func() (ticketDoc, error) {
 		var doc ticketDoc
-		stored, err := os.ReadFile(path)
+		stored, err := os.ReadFile(filepath.Clean(path))
 		if err != nil {
 			return doc, err
 		}

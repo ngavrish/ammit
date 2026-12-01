@@ -190,7 +190,7 @@ func judgeLater(e event) {
 	go func() {
 		var name string
 		mu.Lock()
-		db.QueryRow(`SELECT coalesce(name,'') FROM runs WHERE run=?`, run).Scan(&name)
+		settleScan(db.QueryRow(`SELECT coalesce(name,'') FROM runs WHERE run=?`, run).Scan(&name))
 		mu.Unlock()
 		_, rule := healCap(loadConfig(env("AMMIT_CONFIG", "/config/limits.yml")))
 		judge("branch", run, name+" "+branch, rule, cap, lap, "none",

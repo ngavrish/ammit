@@ -119,7 +119,7 @@ func currentPhases(run string) []livePhase {
 	if err != nil {
 		return nil
 	}
-	defer phaseRows.Close()
+	defer func() { logClose(phaseRows.Close()) }()
 	var out []livePhase
 	for phaseRows.Next() {
 		var phase, branch string
@@ -192,10 +192,10 @@ func lastAsked(run, request string) string {
 		return ""
 	}
 	var text sql.NullString
-	db.QueryRow(`SELECT (payload->>'text') FROM events
+	settleScan(db.QueryRow(`SELECT (payload->>'text') FROM events
 	             WHERE run=? AND kind='log' AND agent=? AND at<=?
 	               AND (payload->>'level')='tool'
-	             ORDER BY id DESC LIMIT 1`, run, agent, started).Scan(&text)
+	             ORDER BY id DESC LIMIT 1`, run, agent, started).Scan(&text))
 	return text.String
 }
 

@@ -37,7 +37,7 @@ func watchdogHistory(out io.Writer, dsn string, days float64, conf Config) error
 		}
 	}
 	_ = runRows.Err() // a cut-off read is the shorter answer it always was
-	runRows.Close()
+	closeRows(runRows)
 	drops, waits := 0, 0
 	for _, run := range runs {
 		facts, err := readRunFacts(run)
