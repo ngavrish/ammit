@@ -127,6 +127,20 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 		}
 	}
 
+	liveTickets := map[string]bool{}
+	if liveRows, err := db.Query(`SELECT name FROM runs WHERE finished IS NULL AND started > ?
+	                          UNION SELECT name FROM queue WHERE state='running'
+	                            AND coalesce(run,'') = '' AND started > ?`,
+		since, float64(time.Now().Add(-3*time.Minute).UnixNano())/1e9); err == nil {
+		for liveRows.Next() {
+			var ticket string
+			if liveRows.Scan(&ticket) == nil {
+				liveTickets[ticket] = true
+			}
+		}
+		_ = liveRows.Err()
+		closeRows(liveRows)
+	}
 	deployOK, _ := lastDeployClear()
 
 	branchHeld := map[string]bool{}
@@ -147,6 +161,9 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	for _, queued := range waiting {
 		if why := unfixed[queued.id]; why != "" {
 			sayHeldForFix(queued.id, queued.name, why)
+			continue
+		}
+		if liveTickets[queued.name] {
 			continue
 		}
 		for _, candidate := range stands {

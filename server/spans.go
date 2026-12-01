@@ -579,8 +579,8 @@ func freshBudget(run string) bool {
 	mu.Unlock()
 	var p map[string]any
 	if json.Unmarshal([]byte(payload), &p) != nil {
-		return false
+		return true
 	}
-	fresh, _ := p["fresh_budget"].(bool)
-	return fresh
+	fresh, said := p["fresh_budget"].(bool)
+	return fresh || !said
 }
