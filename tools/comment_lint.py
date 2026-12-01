@@ -6,8 +6,8 @@ import sys
 import tokenize
 from collections import Counter
 
-HASH_PRAGMAS = ("-*-", "coding:", "coding=", "noqa", "type:", "pragma", "pylint:", "fmt:", "ruff:", "shellcheck", "syntax=")
-SLASH_PRAGMAS = ("go:", "+build", "nolint", "eslint", "@ts-")
+HASH_PRAGMAS = ("why:", "-*-", "coding:", "coding=", "noqa", "type:", "pragma", "pylint:", "fmt:", "ruff:", "shellcheck", "syntax=")
+SLASH_PRAGMAS = ("why:", "go:", "+build", "nolint", "eslint", "@ts-")
 SLASH = {".go", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".kt", ".c", ".h", ".cc", ".cpp", ".rs", ".swift", ".css", ".scss"}
 HASH = {".sh", ".bash", ".zsh", ".yml", ".yaml", ".toml", ".cfg", ".ini", ".conf", ".rb", ".pl", ".r", ".tf", ".hcl"}
 HASH_NAMES = {"Dockerfile", "Makefile", "Caddyfile"}
