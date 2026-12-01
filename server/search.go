@@ -13,45 +13,12 @@ import (
 	"unicode/utf8"
 )
 
-// One question asked of everything a run said.
-//
-// The record has held the words all along and there was no way to ask for
-// them: an AttributeError that appeared in one log line of one branch was
-// findable by knowing which run, which phase and which endpoint to page
-// through, which is another way of saying it was findable by already knowing
-// where it was. The documents were worse - a phase's map or requirements are
-// files on a disk under a path a row remembers, so the only way to find a word
-// inside one was to fetch every one of them and grep.
-//
-// So one index, maintained where the words land: the prose fields of an
-// event. Documents were in it too, up to a megabyte each, and that copy grew
-// to eight of the database's fourteen gigabytes while no part of the flow ever
-// searched it: documents are read by run, kind and phase, and their bodies are
-// files on disk that grep reads for free. What it holds is on RECORD.md with
-// everything else, because an index of things nobody listed is a second record
-// with no page.
-
-// searchedFields are the event fields that carry prose. A field that holds a
-// number or an id is not searched: "3600" matching a timeout, a token count
-// and a session id in one answer is an answer nobody can use.
 var searchedFields = []string{"text", "note", "summary", "error", "reason", "why", "detail"}
 
-// snippetWidth is how much of the match comes back with it. Wide enough for
-// the line the word was on, narrow enough that fifty results are a page.
 const snippetWidth = 160
 
-// searchFTS says whether the words are indexed. In SQLite that was FTS5, which a
-// build could lack; in Postgres it is a tsvector column of search_text and is
-// always there once the table is. Without it the same endpoint answers from an
-// ILIKE over the same table, which finds substrings and cannot rank, and says
-// so in the reply.
 var searchFTS bool
 
-// ftsWords is the tokenizer FTS5's unicode61 was, in SQL: every run of letters
-// and digits is a word, everything between them a separator, and the 'simple'
-// configuration folds case and stems nothing. "server/main.go" is the three
-// words server, main and go, as it was - Postgres's own parser would have kept
-// it as one file-path token that "main.go" does not match.
 const ftsWords = `to_tsvector('simple', regexp_replace(body, '[^[:alnum:]]+', ' ', 'g'))`
 
 const searchSchema = `
@@ -85,17 +52,8 @@ CREATE TABLE IF NOT EXISTS search_meta (
     value TEXT NOT NULL
 );`
 
-// indexGeneration is what a database's marker has to say for its FTS index to
-// be believed. The first version of this index filed events into search_text
-// and, under FTS5, into nothing else, and a restart did not heal it: the bulk
-// load's own guard had already moved past those rows. The second read every
-// event through searchable() but only above that same mark, so a call the
-// first version had skipped stayed skipped. A database whose marker is missing
-// or older is read again from the first event and rebuilt, once.
 const indexGeneration = "3"
 
-// openSearch finds out whether the index is there. migrate made the table and
-// its words column; a database that refused them answers /search from ILIKE.
 func openSearch() {
 	var n int
 	if err := db.QueryRow(`SELECT count(*) FROM information_schema.columns
@@ -108,9 +66,6 @@ func openSearch() {
 	searchFTS = true
 }
 
-// searchable is the prose an event carries, joined. Empty for an event that
-// said nothing in words, and those are not indexed: a heartbeat is not a
-// search result.
 func searchable(e event) string {
 	pieces := make([]string, 0, len(searchedFields)+2)
 	for _, field := range searchedFields {
@@ -118,17 +73,12 @@ func searchable(e event) string {
 			pieces = append(pieces, fieldText)
 		}
 	}
-	// A call is what an agent did, and what it did is mostly the command it
-	// ran: the tool and the strings it was given. "which session ran this
-	// grep" is the question the calls table was added for, and until now it
-	// could only be asked of an exact signature.
+
 	if e.s("kind") == "call" {
 		if tool := e.s("tool"); tool != "" {
 			pieces = append(pieces, tool)
 		}
-		// The guard rule that decided the call, so "show me every refusal by
-		// map.search-refused" is one query rather than a guess at the wording
-		// the refusal was explained with.
+
 		if rule := e.s("rule"); rule != "" {
 			pieces = append(pieces, rule)
 		}
@@ -143,7 +93,6 @@ func searchable(e event) string {
 	return strings.TrimSpace(strings.Join(pieces, " "))
 }
 
-// indexEvent files one event's words. Called from store, which holds the lock.
 func indexEvent(id int64, at float64, e event) {
 	indexed := searchable(e)
 	if indexed == "" {
@@ -152,9 +101,6 @@ func indexEvent(id int64, at float64, e event) {
 	indexRow("event", id, e.s("run"), e.s("kind"), at, e.s("phase"), e.s("session"), indexed)
 }
 
-// insertSearchText keeps one row of searchable text and returns its id, or
-// false when the row was already there: RETURNING answers only for a row the
-// insert made, so a conflict cannot report another row as new.
 func insertSearchText(source string, ref int64, run, kind string, at float64,
 	phase, session, body string) (int64, bool) {
 	var id int64
@@ -173,23 +119,13 @@ func insertSearchText(source string, ref int64, run, kind string, at float64,
 	return id, true
 }
 
-// indexRow files one row. Its words are a column the database fills from the
-// body, so the row is the index entry: there is no second insert to fail.
 func indexRow(source string, ref int64, run, kind string, at float64,
 	phase, session, body string) {
 	insertSearchText(source, ref, run, kind, at, phase, session, body)
 }
 
-// backfillBatch is how many kept events are read at a time. A page rather than
-// the whole table: a year of runs is millions of rows and the start of a
-// watchdog is not the place to hold them all in memory.
 const backfillBatch = 2000
 
-// indexHistory files every kept event that has no row yet, through the same
-// searchable() the write path uses, and drops the document rows an older
-// version filed. Runs once on start, and picks up where it
-// stopped, so a database that predates this index becomes searchable without
-// anybody replaying anything.
 func indexHistory() {
 	mu.Lock()
 	defer mu.Unlock()
@@ -204,28 +140,12 @@ func indexHistory() {
 		log.Printf("ammit: indexed %d event(s) and dropped %d document(s) from search",
 			events, documents)
 	}
-	// The words are in reach of a query as each row lands; what is left is
-	// to write down which version's idea of a searchable event filled the
-	// table, so the next start does not read every event again.
+
 	if events > 0 || documents > 0 || stale {
 		rebuildFTS()
 	}
 }
 
-// backfillEvents indexes every kept event above the high-water mark, one page
-// at a time, through searchable() rather than through a second definition of
-// it in SQL. There was a second one, joining the seven prose fields and
-// nothing else, so a call's tool name and the strings it was given were
-// searchable on a live database and absent from one built out of history: the
-// same question answered two ways by the same endpoint.
-// It reads from the high-water mark, except when the marker says the index was
-// built by a version whose idea of a searchable event was not this one: then it
-// reads every event from the first. That older version filed a row only when
-// the prose fields joined to something, so a call with no `why` got no row
-// while a later log line did, and the mark moved past both - which leaves the
-// call unfindable by its tool or its command through every restart after. The
-// re-read is idempotent: search_text is unique on (source, ref), so a row
-// already there is ignored.
 func backfillEvents(fromTheStart bool) int {
 	var last int64
 	if !fromTheStart {
@@ -258,7 +178,7 @@ func backfillEvents(fromTheStart bool) int {
 				page = append(page, k)
 			}
 		}
-		_ = eventRows.Err() // a cut-off read is the shorter answer it always was
+		_ = eventRows.Err()
 		closeRows(eventRows)
 		if len(page) == 0 {
 			return indexed
@@ -271,7 +191,7 @@ func backfillEvents(fromTheStart bool) int {
 			}
 			searchText := searchable(e)
 			if searchText == "" {
-				continue // it said nothing in words; a heartbeat is not a hit
+				continue
 			}
 			if _, fresh := insertSearchText("event", pending.id, pending.run, pending.kind, pending.at,
 				pending.phase, pending.session, searchText); fresh {
@@ -281,9 +201,6 @@ func backfillEvents(fromTheStart bool) int {
 	}
 }
 
-// dropDocuments removes the document rows from the searchable text. The FTS
-// table points at search_text, so the rebuild that follows a non-zero count is
-// what takes their words out of the index too.
 func dropDocuments() int64 {
 	purge, err := db.Exec(`DELETE FROM search_text WHERE source='document'`)
 	if err != nil {
@@ -294,7 +211,6 @@ func dropDocuments() int64 {
 	return purged
 }
 
-// indexMark is what the database says its FTS index was last built from.
 func indexMark() string {
 	var mark string
 	if err := db.QueryRow(`SELECT value FROM search_meta
@@ -304,11 +220,6 @@ func indexMark() string {
 	return mark
 }
 
-// rebuildFTS writes down that the index is built. Under FTS5 it also rebuilt
-// an external-content index after a bulk load; the words column of search_text
-// is filled by the database row by row, so the marker is all that is left of
-// it - and the marker is what tells the next start not to read every event
-// again.
 func rebuildFTS() {
 	if _, err := db.Exec(`INSERT INTO search_meta (key, value)
 	                      VALUES ('fts_generation', ?)
@@ -318,13 +229,6 @@ func rebuildFTS() {
 	}
 }
 
-// ftsQuery turns what somebody typed into something the index will accept.
-// Every word becomes a quoted phrase of its letter-and-digit runs and the
-// phrases are ANDed - websearch_to_tsquery's syntax, which never fails to
-// parse: an AttributeError with a colon in it is a search, not a syntax error
-// in a query language the person asking never agreed to learn. The runs are
-// the words the index made of the body (ftsWords), so "main.go" is the phrase
-// main go, as FTS5 read it.
 func ftsQuery(q string) string {
 	var terms []string
 	for _, word := range strings.Fields(q) {
@@ -338,9 +242,6 @@ func ftsQuery(q string) string {
 	return strings.Join(terms, " ")
 }
 
-// snippet is snippetWidth characters of the body with the match inside it,
-// centred on the first word of the query. Cut on runes, so a snippet of a
-// document in any alphabet is still that alphabet.
 func snippet(body, q string) string {
 	runes := []rune(body)
 	matchAt := 0
@@ -372,15 +273,15 @@ func snippet(body, q string) string {
 }
 
 type hit struct {
-	Source  string  `json:"source"`  // event | document
-	ID      int64   `json:"id"`      // events.id, or documents.id for a document
-	Run     string  `json:"run"`     //
-	Kind    string  `json:"kind"`    //
-	At      float64 `json:"at"`      //
-	Phase   string  `json:"phase"`   //
-	Session string  `json:"session"` //
-	Snippet string  `json:"snippet"` //
-	Fetch   string  `json:"fetch"`   // where the whole of it is
+	Source  string  `json:"source"`
+	ID      int64   `json:"id"`
+	Run     string  `json:"run"`
+	Kind    string  `json:"kind"`
+	At      float64 `json:"at"`
+	Phase   string  `json:"phase"`
+	Session string  `json:"session"`
+	Snippet string  `json:"snippet"`
+	Fetch   string  `json:"fetch"`
 }
 
 func serveSearch(mux *http.ServeMux) {
@@ -399,8 +300,7 @@ func serveSearch(mux *http.ServeMux) {
 		}
 		where, whereArgs := "", []any{}
 		if run := r.URL.Query().Get("run"); run != "" {
-			// By id or by ticket, the same as /compare: whoever is searching
-			// knows the ticket, not the twelve hex characters.
+
 			ref := resolveRun(run)
 			id := run
 			if ref.Found {
@@ -416,16 +316,13 @@ func serveSearch(mux *http.ServeMux) {
 		engine := "like"
 		if searchFTS {
 			engine = "fts"
-			// A query of nothing but punctuation leaves no term at all, and
-			// the engine's answer to an empty MATCH is a syntax error about
-			// a query language the person asking never agreed to learn.
+
 			if ftsQuery(searchQuery) == "" {
 				writeJSON(w, http.StatusBadRequest, map[string]string{
 					"error": "there is no word in that query to look for"})
 				return
 			}
-			// Ranked by ts_rank where FTS5 ranked by bm25: the same words
-			// match, the order among them is Postgres's.
+
 			query = `WITH q AS (SELECT websearch_to_tsquery('simple', ?) AS q)
 			         SELECT s.source, s.ref, coalesce(s.run,''), s.kind, s.at,
 			         coalesce(s.phase,''), coalesce(s.session,''), s.body
@@ -434,10 +331,7 @@ func serveSearch(mux *http.ServeMux) {
 			         ORDER BY ts_rank(s.words, q.q, 1) DESC, s.id LIMIT ?`
 			whereArgs = append([]any{ftsQuery(searchQuery)}, whereArgs...)
 		} else {
-			// No words column. Same endpoint, same answer shape, one
-			// difference worth naming: ILIKE matches substrings rather than
-			// words, so "err" finds "error", and there is no ranking - the
-			// newest matches come back first.
+
 			query = `SELECT s.source, s.ref, coalesce(s.run,''), s.kind, s.at,
 			         coalesce(s.phase,''), coalesce(s.session,''), s.body
 			         FROM search_text s
@@ -465,7 +359,7 @@ func serveSearch(mux *http.ServeMux) {
 				}
 				hits = append(hits, h)
 			}
-			_ = matched.Err() // a cut-off read is the shorter answer it always was
+			_ = matched.Err()
 			closeRows(matched)
 		}
 		mu.Unlock()
@@ -487,8 +381,6 @@ func serveSearch(mux *http.ServeMux) {
 	})
 }
 
-// likeTerm keeps a query's own wildcards out of the LIKE. Somebody searching
-// for a path with an underscore in it means the underscore.
 func likeTerm(q string) string {
 	escaper := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return escaper.Replace(q)

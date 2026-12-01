@@ -40,8 +40,6 @@ __all__ = ["HttpRequest", "Phase", "Run", "Session", "endpoint", "fetch", "send"
 
 _endpoint_url = [os.getenv("AMMIT_URL", "http://ammit:8099")]
 _TIMEOUT = float(os.getenv("AMMIT_TIMEOUT", "3"))
-# How often a client that cannot reach ammit says so. Every failure would
-# drown the run's own output; never would hide that nothing is being recorded.
 _COMPLAIN_EVERY_S = 60
 _ENABLED = os.getenv("AMMIT_DISABLE", "0") != "1"
 _last_complaint = [0.0]

@@ -1,21 +1,5 @@
 package main
 
-// Who: the member behind a hand.
-//
-// A decision a person makes in the SaaS control plane's chat - a start, a
-// stop, an approval - comes into the cell through its gateway with the
-// member's identity: X-Revisore-Member (email), X-Revisore-Member-Name
-// (path-escaped), X-Revisore-Via ("chat:telegram", "chat:whatsapp", ...).
-// Those headers count here only beside the cell's own token (CELL_TOKEN) in
-// X-Revisore-Cell-Token, and never from agent-runner: a name anybody can type
-// is not an approver. Without them a hand is recorded exactly as before, with
-// no member. agentic-v-model internal/member is the same rule on the gateway
-// and the orchestrator, which carry the headers on to /act, /queue and /hand.
-//
-// The member rides on the judgement row of the hand (member, member_name,
-// via), the row a stop or a person's command already writes; a start a member
-// queues and an approval the orchestrator decided write one too.
-
 import (
 	"crypto/subtle"
 	"encoding/json"
@@ -35,8 +19,6 @@ var (
 	handViaRE   = regexp.MustCompile(`^(web|chat:[a-z0-9_-]{1,32})$`)
 )
 
-// memberOf is the member a request names, when it carries the cell's token
-// and does not come from a run's agent; nil otherwise.
 func memberOf(r *http.Request) *handWho {
 	token := strings.TrimSpace(os.Getenv("CELL_TOKEN"))
 	cellToken := r.Header.Get("X-Revisore-Cell-Token")
@@ -78,12 +60,8 @@ func (w *handWho) String() string {
 	return w.email + " via " + w.via
 }
 
-// handDecisions are the approvals another service decides and a member's
-// hand is recorded for here (POST /hand).
 var handDecisions = map[string]bool{"approve_gate": true, "approve_report": true, "approve_bug": true}
 
-// postHand records a member's approval the orchestrator decided: one
-// judgement row with scope "hand", like a stop through /act.
 func postHand(w http.ResponseWriter, r *http.Request) {
 	who := memberOf(r)
 	if who == nil {

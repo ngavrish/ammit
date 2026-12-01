@@ -1,17 +1,5 @@
 package main
 
-// The shell, written once.
-//
-// It used to be a bar across the top with the tabs on the right, and the bar
-// existed twice - typed into both pages - and drifted every time either was
-// touched. Now it is a sidebar down the left, in one place, and the pages
-// differ only in which entry is lit and what they put in the strip at the top.
-//
-// The shape is the one dashboards settled on: navigation in a narrow column
-// that can fold to its icons, the page's own controls in a strip along the top,
-// and the content as cards on a white ground. The colours are the house's -
-// navy for the sidebar and the text, bronze for the one thing that is active,
-// slate grey for everything that is said quietly.
 func headerHTML(active string) string {
 	tab := func(href, label, name string) string {
 		activeClass := ""
@@ -64,8 +52,6 @@ func headerHTML(active string) string {
 </aside>`
 }
 
-// One small stroked glyph per entry, so the folded sidebar still says what
-// each entry is. Drawn on a 20-grid, no fill: a mark, not a picture.
 func icon(name string) string {
 	const open = `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">`
 	shapes := map[string]string{
@@ -81,8 +67,6 @@ func icon(name string) string {
 	return open + shapes + `</svg>`
 }
 
-// The rules for the shell, in the same one place. Both pages inherit them and
-// state nothing of their own about the ground, the type or the sidebar.
 const headerCSS = `
 :root{
   --bg:#FFFFFF; --navy:#001F3F; --raised:#FAFBFC; --deeper:#FFFFFF; --card:#FFFFFF;
@@ -201,9 +185,6 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
 }
 `
 
-// What the shell does on its own: folds when asked and remembers it, and
-// moves the bronze bar to whichever entry is lit. Pages that switch entries
-// without a reload call shell.mark(name).
 const headerJS = `
 const shell=(()=>{
   const body=document.body, glow=document.getElementById("glow");
@@ -229,7 +210,6 @@ const shell=(()=>{
 })();
 `
 
-// pageTabs is one tab per page in the registry, in its order.
 func pageTabs(tab func(path, label, key string) string) string {
 	tabs := ""
 	for _, page := range pages {

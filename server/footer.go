@@ -5,9 +5,6 @@ import (
 	"time"
 )
 
-// The footer every Chiron page wears, written once. Quieter than it was: on a
-// dark page a navy block at the bottom is just more page, so it is a hairline
-// and three columns of small monospace under the content.
 func footerHTML() string {
 	return fmt.Sprintf(`
 <footer class=chiron-footer>

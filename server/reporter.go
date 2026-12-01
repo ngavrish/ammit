@@ -1,14 +1,5 @@
 package main
 
-// The reporter is the watchdog that only speaks. The keeper resumes a ticket,
-// the fixer repairs the flow, and a person still learned where a ticket stood
-// by asking: on 2026-11-17 APF-3499 sat BLOCKED from 01:17 to 07:51 UTC with
-// nobody told. Every reporter.every_s (600 by default) it posts one message
-// with every active ticket - its run, its phase or the reason it stopped, its
-// watchdog cycle and what waits in the queue - through commands.report_status.
-// Nothing active, nothing sent. It is a report, like warn: actions.enforce
-// does not silence it.
-
 import (
 	"database/sql"
 	"encoding/json"
@@ -24,7 +15,7 @@ import (
 const (
 	reporterEvery  = 600.0
 	reporterRecent = 12 * 3600.0
-	reporterMax    = 3900 // under Telegram's 4096 per message
+	reporterMax    = 3900
 )
 
 func reporterLoop(confPath string) {
@@ -43,7 +34,6 @@ func reporterLoop(confPath string) {
 	}
 }
 
-// reportOnce builds and sends one status message; how many tickets it named.
 func reportOnce(conf Config) int {
 	recent := reporterRecent
 	if recentSecs, ok := conf.num("reporter", "recent_s"); ok && recentSecs > 0 {
@@ -65,7 +55,7 @@ func reportOnce(conf Config) int {
 		return 0
 	}
 	report := "Ticket status, " + time.Now().UTC().Format("15:04") + " UTC\n\n" + strings.Join(blocks, "\n\n")
-	// A {word} in a summary would read as an unfilled hole to the command check.
+
 	report = strings.NewReplacer("{", "(", "}", ")").Replace(report)
 	if len(report) > reporterMax {
 		report = report[:reporterMax] + "…"
@@ -80,10 +70,6 @@ func reportOnce(conf Config) int {
 	return len(blocks)
 }
 
-// activeTickets are the tickets (never a WD-* fix run) with an open run, a
-// last run that stopped BLOCKED or UNKNOWN since `since`, a moving watchdog
-// cycle, or a last run that finished since `since` and was not yet reported
-// done.
 func activeTickets(since float64) []string {
 	mu.Lock()
 	defer mu.Unlock()
@@ -110,7 +96,7 @@ func activeTickets(since float64) []string {
 			out = append(out, n)
 		}
 	}
-	_ = ticketRows.Err() // a cut-off read names fewer tickets, never a wrong one
+	_ = ticketRows.Err()
 	return out
 }
 
@@ -120,13 +106,6 @@ type lastRun struct {
 	finished              *float64
 }
 
-// mentionOwner puts the owner's name in front of a message that carries a run
-// ending (done or stopped), as a Telegram text_mention, so the phone rings: a
-// status line in a group chat is silent, and on 2026-11-18 the owner asked to
-// be pinged when a ticket reaches an end. TELEGRAM_OWNER_ID (beside the bot's
-// token, never in limits.yml, which anyone can GET) names whom, and
-// reporter.mention_name what to call them; without an id, or for a message
-// that ends nothing, the text goes as it was and entities is "[]".
 func mentionOwner(conf Config, text string, ended bool) (string, string) {
 	id := strings.TrimSpace(os.Getenv("TELEGRAM_OWNER_ID"))
 	if !ended || id == "" {
@@ -137,14 +116,11 @@ func mentionOwner(conf Config, text string, ended bool) (string, string) {
 		return text, "[]"
 	}
 	mention := conf.str("reporter", "mention_name", "owner")
-	// Telegram counts offsets and lengths in UTF-16 code units.
+
 	mentionLen := len(utf16.Encode([]rune(mention)))
 	return mention + ", " + text, fmt.Sprintf(`[{"type":"text_mention","offset":0,"length":%d,"user":{"id":%s}}]`, mentionLen, id)
 }
 
-// ticketStatus is one ticket's block, or "" when there is nothing to say
-// (a finished run already reported done), and whether the block is the first
-// to tell of its run's end.
 func ticketStatus(ticket string, since float64) (string, bool) {
 	latest, ok := latestRun(ticket)
 	if !ok {
@@ -212,7 +188,6 @@ func lastPhase(run string) (string, float64) {
 	return phase, at
 }
 
-// publishedPR is the pull request link the publish phase printed, if any.
 func publishedPR(run string) string {
 	mu.Lock()
 	defer mu.Unlock()
@@ -254,7 +229,7 @@ func watchdogLines(ticket string) []string {
 		}
 		out = append(out, cycleLine)
 	}
-	_ = cycleRows.Err() // a cut-off read is fewer lines
+	_ = cycleRows.Err()
 	return out
 }
 
@@ -278,7 +253,7 @@ func queuedLines(ticket string) []string {
 		from, _ := p["from_phase"].(string)
 		out = append(out, "  queued: "+orDash(from))
 	}
-	_ = queueRows.Err() // a cut-off read is fewer lines
+	_ = queueRows.Err()
 	return out
 }
 

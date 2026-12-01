@@ -8,3 +8,5 @@ data/
 
 # Build output. It got committed once because a build ran in the tree.
 server/ammit
+deploy/stands.yml
+stands.yml

@@ -31,7 +31,6 @@ RUN is a run id or the ticket it ran for; the newest run of that ticket wins.
 _OK = 0
 _MISUSE = 2
 
-# compare needs two runs after the verb; search needs one query.
 _COMPARE_ARGS = 2
 _SEARCH_ARGS = 1
 

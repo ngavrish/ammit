@@ -1,11 +1,5 @@
 package main
 
-// The product under test - its services, repositories, suite, credentials'
-// names - is configuration, and ammit holds the one instance of it, as it
-// holds the limits. Everyone asks for it here: GET /product (JSON) or
-// GET /product.yml (the document, comments and all); an operator changes it
-// with PUT /product.yml. Nothing else keeps a copy.
-
 import (
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,14 +14,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// productRequired are the fields every reader of the product depends on; a
-// document without one is refused rather than served.
 var productRequired = []string{"name", "repos", "services", "suite"}
 
-// productMaxBytes bounds a PUT: the document is tens of kilobytes.
 const productMaxBytes = 1 << 20
 
-// productBroken is why a document cannot be the product, or nil.
 func productBroken(body []byte) (map[string]any, []string) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(body, &doc); err != nil {
@@ -45,7 +35,6 @@ func productBroken(body []byte) (map[string]any, []string) {
 	return doc, bad
 }
 
-// jsonable turns YAML's map[any]any leftovers into what encoding/json takes.
 func jsonable(v any) any {
 	switch typed := v.(type) {
 	case map[string]any:
@@ -73,9 +62,6 @@ func etagOf(body []byte) string {
 	return `"` + hex.EncodeToString(sum[:8]) + `"`
 }
 
-// serveProduct wires the product's routes. The ETag lets a reader that asks
-// on every question skip re-parsing an unchanged document; it never lets one
-// skip asking.
 func serveProduct(mux *http.ServeMux, path string) {
 	read := func(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 		stored, err := os.ReadFile(filepath.Clean(path))

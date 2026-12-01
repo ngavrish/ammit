@@ -27,8 +27,6 @@ AMMIT = Path(__file__).resolve().parent.parent
 RUNSDB = Path(os.environ.get(
     "RUNSDB", "/Users/boberit/work/agentic-v-model/services/agent-runner/runsdb.py"))
 
-# What every event carries whether or not the sender names it: _event() fills
-# these in for its caller.
 ALWAYS = {"kind", "at", "run"}
 
 
@@ -209,10 +207,6 @@ def main() -> int:
         if extra:
             print(f"  run_end's **extra, from the runner's own finish() calls: {sorted(extra)}")
     else:
-        # Loudly, and still green. The clients under clients/ were never the
-        # half this check was written for, and a run that says "ok" without
-        # having read the runner would be the same silence the allowlist was
-        # dropping fields in.
         print("WARN  the runner is not here, so the half this check exists for")
         print(f"WARN  was not checked: {RUNSDB}")
         print("WARN  set RUNSDB to a runsdb.py to check it.")

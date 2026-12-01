@@ -1,0 +1,10 @@
+docker:
+  starter:
+  slots: 1
+  priority: 1
+  default: yes
+local:
+  starter: http://host.docker.internal:PORT/api/run
+  slots: 1
+  priority: 2
+  tag: local

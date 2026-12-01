@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-# The server, alive, answering. Not a unit test: the binary is built, started
-# against a scratch database, given two runs through the Python client, and
-# then asked the questions this repository claims it can answer.
-#
-# It is here because the three things it checks - the comparison, the search
-# and the record - are each a claim about what happens end to end, and every
-# one of them passes in isolation while being wrong in the wiring.
-#
-# Run it against a Postgres it may make a database on - a scratch server,
-# never the live one:
-#
-#   AMMIT_LIVE_PG=postgres://ammit@127.0.0.1:5432/postgres bash tools/live_check.sh
-#
-# It makes a database of its own (ammit_live_<pid>), points the server at it,
-# and drops it on the way out. psql must be on the path.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,10 +21,8 @@ cleanup() {
 trap cleanup EXIT
 psql -q "$AMMIT_LIVE_PG" -c "CREATE DATABASE $livedb" >/dev/null
 
-# sql STATEMENT - run one statement against the scratch database.
 sql() { psql -qtA "$dsn" -c "$1"; }
 
-# want NAME PATTERN FILE - the answer must contain this.
 want() {
   if grep -qE "$2" "$3"; then
     echo "  ok   $1"
@@ -52,7 +35,6 @@ want() {
   fi
 }
 
-# deny NAME PATTERN FILE - the answer must not contain this.
 deny() {
   if grep -qE "$2" "$3"; then
     echo "  FAIL $1"
@@ -64,9 +46,6 @@ deny() {
   echo "  ok   $1"
 }
 
-# restart NAME CONFIG TICK LOG - the same binary on the same database again.
-# A server that has already run is the only place some of these faults live: an
-# index built by an older build, a marker over an index that is gone.
 restart() {
   if [ -n "$pid" ]; then
     kill "$pid"
@@ -87,10 +66,6 @@ restart() {
 }
 
 echo "== every field every client sends, against RECORD.md"
-# Before anything is built: the allowlist is a promise about senders that live
-# outside this repository, and the only way to keep it is to read them. The
-# runner is not always here (CI has the clients and nothing else), and the
-# checker says so and passes rather than pretending it looked.
 python3 "$root/tools/record_check.py"
 
 echo "== building"
@@ -111,9 +86,6 @@ curl -sS --retry 40 --retry-delay 1 --retry-connrefused -o "$work/health.json" \
   "$base/health"
 want "the server answers /health" '"ok":true' "$work/health.json"
 
-# Named first and fast: a build without these answers 404 to everything below,
-# and "the fixture timed out" is not a sentence that says which endpoint is
-# missing.
 curl -sS -o "$work/probe-compare.json" "$base/compare"
 want "this build has /compare" 'a and b are required' "$work/probe-compare.json"
 curl -sS -o "$work/probe-search.json" "$base/search"
@@ -125,9 +97,6 @@ echo "== two runs, through the Python client"
 AMMIT_URL="$base" PYTHONPATH="$root/src" python3 "$root/tools/live_fixture.py"
 
 echo "== three calls the guard turned away, two of them by a named rule"
-# The rule is what makes a refusal countable. Posted into a phase of their own
-# so the numbers the block above checks by hand stay the numbers they were, and
-# posted as three separate calls because the question is how many, per rule.
 for cmd in "grep -rn weigh server" "rg feather server"; do
   curl -sS -o "$work/refused.json" -X POST "$base/events" \
     -H 'Content-Type: application/json' \
@@ -152,8 +121,6 @@ echo "== GET /compare, as a table"
 curl -sS -H 'Accept: text/plain' -o "$work/compare.txt" \
   "$base/compare?a=live-a-1&b=live-b-1"
 cat "$work/compare.txt"
-# Run A searched twice, read three files and wrote one; run B searched three
-# times, read two and wrote one. Every number below is that, subtracted.
 want "the table has a row per phase"      '^implementing +a ' "$work/compare.txt"
 want "run a's implementing calls"         '^implementing +a +2 +3 +1 ' "$work/compare.txt"
 want "run b's implementing calls"         '^ +b +3 +2 +1 ' "$work/compare.txt"
@@ -161,8 +128,6 @@ want "the difference, absolute"           '^ +. +\+1 +-1 +0 ' "$work/compare.txt
 want "the difference, as a share"         '\+50\.0 +-33\.3 ' "$work/compare.txt"
 want "a totals row"                       '^TOTAL +a ' "$work/compare.txt"
 want "the table says what new means"      'new. where a was zero' "$work/compare.txt"
-# Sorted by count and then by rule, with the refusal that named none under
-# (none), so the line reads as an answer rather than as a column of ids.
 want "the refusals are listed by rule"    'refused: map\.search-refused=2 \(none\)=1' \
   "$work/compare.txt"
 
@@ -175,8 +140,6 @@ want "run a's tokens, from the bill"      '"tokens_in":100000' "$work/compare.js
 want "the idle gap was measured"          '"idle_seconds":[1-9]' "$work/compare.json"
 want "refusals are counted per rule"      '"refused_by_rule":\{"":1,"map.search-refused":2\}' \
   "$work/compare.json"
-# The delta is the subtraction of the two numbers on the page. It was worked
-# out from the unrounded seconds, so 300 against 0 published -299.9985.
 want "300 seconds against none is -300"   '"idle_seconds":\{"abs":-300,"pct":-100\}' \
   "$work/compare.json"
 
@@ -200,7 +163,6 @@ deny "the run filter excludes the other"  'live-b-1' "$work/search-filtered.json
 curl -sS -o "$work/search-kind.json" "$base/search?q=pytest&kind=call"
 want "a command an agent ran"             '"kind":"call"' "$work/search-kind.json"
 
-# A query with no word in it is a question, not a fault in the engine.
 curl -sS -o "$work/search-quotes.json" --get "$base/search" --data-urlencode 'q="""'
 cat "$work/search-quotes.json"; echo
 want "a query of quotes gets a sentence"  'no word in that query' "$work/search-quotes.json"
@@ -236,11 +198,6 @@ cat "$work/phase-end.json"; echo
 deny "a phase body is not dropped"        '"dropped"' "$work/phase-end.json"
 
 echo "== a spend that arrives before run_start stays in the run"
-# The client sends off the caller's thread, so which of run_start and the first
-# spend reaches the server first is not the caller's to decide. run_start put
-# the row back with its defaults, and the money that had already landed went
-# with it: the fixture in this repository reported $0.50 and $0.40 for the same
-# run on two identical builds.
 curl -sS -o /dev/null -X POST "$base/events" -H 'Content-Type: application/json' \
   -d '{"kind":"spend","run":"live-d-1","usd":3.25}'
 curl -sS -o /dev/null -X POST "$base/events" -H 'Content-Type: application/json' \
@@ -266,10 +223,6 @@ want "the rule, the label, the check and the source are kept" \
   'a-sleep-is-not-a-wait.,.verified.,.sleep_instead_of_waiting.,.implementing' "$work/rv.json"
 
 echo "== the same database, restarted, with the search index thrown away"
-# What a live check is for. Every /search above ran against an index built row
-# by row as the events landed, which is the one case the backfill is not in:
-# a database that predates this index, or one whose index was lost, is
-# searchable only if the backfill on start actually reaches the index.
 before="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["count"])' \
   "$work/search-kind.json")"
 kill "$pid"
@@ -285,10 +238,6 @@ want "the backfill reaches an event"      '"source":"event"' "$work/backfill-eve
 curl -sS -o "$work/backfill-phase.json" "$base/search?q=sarcophagus"
 want "and a phase body with it"           '"kind":"phase_end"' "$work/backfill-phase.json"
 
-# What is searchable is one definition or it is two answers: a call's tool and
-# the strings it was given were indexed as the event landed and left out of the
-# backfill, so this query answered 3 on a live database and 0 on one built from
-# the same events.
 curl -sS -o "$work/backfill-call.json" "$base/search?q=pytest&kind=call"
 after="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["count"])' \
   "$work/backfill-call.json")"
@@ -300,12 +249,6 @@ else
 fi
 
 echo "== an index built by the version that could not index a call"
-# The state a deployment is actually in, rather than the one a dropped table
-# leaves: the first version of this index filed a row only when the prose
-# fields joined to something, so a call with no `why` got no row while a later
-# log line did, and the high-water mark moved past both. Rebuilding the index
-# over that heals the prose and leaves the call unfindable for ever, which
-# is what dropping search_text hides - it resets the mark to zero.
 kill "$pid"
 wait "$pid" 2>/dev/null || true
 pid=""
@@ -330,9 +273,6 @@ want "the log says why it read them again" 'built by an older version' \
   "$work/server3.log"
 
 echo "== a marker saying built, over an index that is gone"
-# Dropping an index is what repairing a corrupt one amounts to. The marker
-# still says the index was built; the words are a column of search_text, so
-# what can be lost is the GIN index over them, and the start makes it again.
 kill "$pid"
 wait "$pid" 2>/dev/null || true
 pid=""
@@ -349,10 +289,6 @@ curl -sS -o "$work/lost-index-made.json" --get "$base/query" \
 want "and the index is there again"       'rows.:..1..' "$work/lost-index-made.json"
 
 echo "== a run archived out of the record leaves the index with it"
-# archive() moves finished runs into the archive schema and its stated job is
-# to leave the live tables small. The index it did not touch outlived the
-# events it mirrors: /search went on answering with rows whose event was gone,
-# each with a fetch link that resolves to nothing.
 kill "$pid"
 wait "$pid" 2>/dev/null || true
 pid=""
@@ -373,10 +309,6 @@ curl -sS -o /dev/null -X POST "$base/events" -H 'Content-Type: application/json'
 curl -sS -o "$work/ghost-live.json" "$base/search?q=zzzghost"
 want "the word is findable while it is here" '"count":1' "$work/ghost-live.json"
 
-# Never while a run is live. live-a-1, live-b-1 and live-d-1 were started
-# above and never ended, so the archive must wait: on 2026-10-04 it ran beside
-# nine live claim branches and held the write lock for twenty-one minutes.
-# The tick here is a second; five of them is five chances to get it wrong.
 sleep 5
 curl -sS -o "$work/ghost-waits.json" --get "$base/query" \
   --data-urlencode "sql=SELECT count(*) FROM events WHERE run='live-c-1'"
@@ -391,9 +323,6 @@ curl -sS -o "$work/open-runs.json" --get "$base/query" \
   --data-urlencode "sql=SELECT count(*) FROM runs WHERE finished IS NULL"
 want "no run is left open" 'rows.:..0..' "$work/open-runs.json"
 
-# retention.days is a fraction of a day here, so the tick archives the run
-# about a second after it ends. Waiting for the record rather than for a
-# sleep: the assertion is about what archiving did, not about how fast.
 for _ in $(seq 1 60); do
   curl -sS -o "$work/ghost-events.json" --get "$base/query" \
     --data-urlencode "sql=SELECT count(*) FROM events WHERE run='live-c-1'"

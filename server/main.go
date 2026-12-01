@@ -1,17 +1,3 @@
-// Ammit weighs a running pipeline against its limits, from outside it.
-//
-// A four-hour budget enforced by a timer inside the pipeline fired at ten and a
-// half hours, because the pipeline never gave the timer a turn: $345 to learn
-// that the thing being limited must not be in charge of the limit. A session cap
-// in the same loop cut sessions in half while they waited for tests. A single
-// turn hung for two hours with no error and no retry, twice in one run.
-//
-// So: one binary, in its own container, holding no state the pipeline can
-// corrupt. It keeps every event it is told about, weighs them on a tick against
-// a config file, and acts by running a command — which is why it never needs to
-// know whether it watches a container, a pod or a process.
-//
-// The scales, the record and the eating. Nothing else.
 package main
 
 import (
@@ -477,22 +463,16 @@ CREATE TABLE IF NOT EXISTS queue (
 var (
 	docsDir string
 	db      *DB
-	// readDB: the same database, every transaction read-only, for SQL a caller
-	// wrote (/query, charts).
+
 	readDB *DB
 	mu     sync.Mutex
 	dryRun = os.Getenv("AMMIT_DRY_RUN") == "1"
 )
 
-// {word} and nothing else: a substituted payload carries JSON braces of its
-// own — {"key":"APF-1934"} — and those are not holes.
 var placeholder = regexp.MustCompile(`\{[a-zA-Z_][a-zA-Z0-9_]*\}`)
 
 var reanimations = map[string]int{}
 
-// The timeout names this service owns. A client cannot claim one of these as a
-// kind, because "my module took longer than timeouts.run" is not a sentence
-// anyone wants to debug.
 var reserved = map[string]bool{
 	"run": true, "phase": true, "session": true, "request": true,
 	"request_tool": true, "turn": true, "wait": true, "progress": true,
@@ -509,9 +489,7 @@ func rows2json(w http.ResponseWriter, query string, args ...any) {
 	defer func() { logClose(queried.Close()) }()
 	cols, _ := queried.Columns()
 	types := columnTypes(queried)
-	// An empty answer is [], never null: a nil slice marshals to null, and
-	// a client iterating "the rows" over null dies - the runner's first
-	// repair lap of run 3774a812 did, before any call of that run existed.
+
 	records := []map[string]any{}
 	for queried.Next() {
 		cells, err := scanCells(queried, types)
@@ -524,7 +502,7 @@ func rows2json(w http.ResponseWriter, query string, args ...any) {
 		}
 		records = append(records, record)
 	}
-	_ = queried.Err() // a cut-off read is the shorter answer it always was
+	_ = queried.Err()
 	writeJSON(w, http.StatusOK, records)
 }
 
@@ -536,19 +514,9 @@ func writeJSON(w http.ResponseWriter, code int, payload any) {
 
 var validName = regexp.MustCompile(`^[\w.:/-]{1,120}$`)
 
-// openDB opens the database at dsn and brings it up to date: the schema, the
-// month's events table, the columns added since, the price sheet, the history
-// lifted into its tables. main and the tests share it: a test that runs every
-// panel's SQL is only worth having if it runs against the schema the service
-// runs.
 func openDB(dsn string) error {
 	var err error
-	// Two pools on one database. The second is the handle free-form SQL runs
-	// on: /query and the charts, whose queries anyone can save. The
-	// SELECT/WITH prefix check let `WITH x AS (SELECT 1) DELETE FROM events`
-	// and `SELECT 1; DROP TABLE runs` through - both ran, on a throwaway
-	// instance, and emptied the table. Read-only here is the database's own
-	// refusal, however the statement is spelled.
+
 	db, readDB, err = openPools(dsn)
 	if err != nil {
 		return err
@@ -568,8 +536,7 @@ func openDB(dsn string) error {
 }
 
 func main() {
-	// The record is in Postgres (db.go); the data directory keeps what was
-	// always files: documents, the progress log, the configuration store.
+
 	dsn := os.Getenv("AMMIT_DSN")
 	dataDir := strings.TrimSuffix(env("AMMIT_DATA", "/data"), "/")
 	docsDir = env("AMMIT_DOCS", dataDir+"/documents")
@@ -580,8 +547,6 @@ func main() {
 		_deafAfter.Store(math.Float64bits(float64(tick) * 3))
 	}
 
-	// The record as it was in SQLite, copied in: import_sqlite.go and
-	// docs/postgres-migration.md.
 	if len(os.Args) > 1 && os.Args[1] == "import-sqlite" {
 		if err := importSQLite(os.Args[2:], dsn); err != nil {
 			log.Fatalf("ammit: import-sqlite: %v", err)
@@ -589,9 +554,6 @@ func main() {
 		return
 	}
 
-	// The drop detector over past runs, read-only: watchdog_history.go.
-	// `ammit watchdog-history [dsn] [days]`: the DSN defaults to AMMIT_DSN and,
-	// like it, carries no password.
 	if len(os.Args) > 1 && os.Args[1] == "watchdog-history" {
 		days := 7.0
 		if len(os.Args) > 2 && os.Args[2] != "" {
@@ -608,11 +570,6 @@ func main() {
 		return
 	}
 
-	// The two gates over the charts page, asked of the page as served, before
-	// anything is served. They were checkable only from the test suite, which
-	// means they were checked wherever somebody ran it - and one of them had a
-	// hole big enough for a second time formatter to live in beside the first.
-	// A gate that refuses at boot cannot be skipped by not running the tests.
 	page := chartsPageHTML("")
 	for _, gate := range []struct {
 		name string
@@ -628,20 +585,12 @@ func main() {
 	if err := openDB(dsn); err != nil {
 		log.Fatalf("ammit: no database: %v", err)
 	}
-	// The answers table replays history on its own thread, a slice at a time:
-	// serving starts now, and the live path takes over when it has caught up.
+
 	go backfillAnswers()
 
-	// Progress on the clock: one event per open run every timeouts.progress
-	// seconds, whether or not anything happened (progress.go).
 	go progressLoop(confPath, env("AMMIT_PROGRESS_LOG", dataDir+"/progress.log"))
 	go reporterLoop(confPath)
 
-	// Readings on their own thread. Judging must never wait for a machine
-	// reading: one is a call out to a daemon that answers when it feels like it,
-	// the other is the entire point of this service. They shared a loop for one
-	// night and the daemon won — eighteen minutes at a stretch with nothing
-	// weighed at all, while a run was going.
 	go func() {
 		for {
 			if conf := loadConfig(confPath); len(conf) > 0 {
@@ -652,28 +601,9 @@ func main() {
 	}()
 
 	go func() {
-		// Every limit here is measured against the wall clock, and the wall
-		// clock keeps running while this process does not. The host slept for
-		// 15m39s in the middle of run 774914fa - Docker's VM went down with
-		// it, so the runner's event loop, this loop, and the metrics sampler
-		// all stopped together, leaving a hole of exactly that size in the
-		// samples. On the far side of it every age was suddenly enormous: the
-		// heartbeat read 965s against a limit of 120 and earned a
-		// restart_worker, which broke the run's gRPC stream and ended a run
-		// that had been alive and fine the instant before the machine dozed.
-		//
-		// A tick that arrives far later than it was scheduled is not evidence
-		// about any run - it is evidence about this process. Skip the round,
-		// say so, and let the next one judge ages that were measured while
-		// everyone was awake. One free round costs a tick of lateness on a
-		// genuinely dead worker and saves every live run from being shot for
-		// its host's sleep.
-		// Wall clock on purpose: a suspended VM stops the monotonic one, so a
-		// round that arrived seven minutes late by the calendar arrived on time
-		// by time.Since, and this guard - the one written for exactly that
-		// case - never fired. See _upSince.
+
 		last := nowWall()
-		// Armed until one heartbeat grace has been listened through: see sweepCrashed.
+
 		swept := false
 		for {
 			if late := nowWall() - last; late > float64(tick)*3 {
@@ -681,20 +611,7 @@ func main() {
 					"tick - this process was suspended, not the runs; "+
 					"skipping one round of judgement and re-arming the "+
 					"absence clock", late, tick)
-				// Skipping the round is not enough, and run ac8adee9 is what
-				// that cost. The laptop slept from 23:11 to 23:29; on the far
-				// side the first round measured a pulse of 1113s against a
-				// limit of 120 - every second of it slept through - and fired
-				// restart_worker at a run that had been working normally two
-				// minutes before the machine went down. One skipped round does
-				// not make an age fresh: the round after it reads the same
-				// stale number and acts on it.
-				//
-				// A suspend is our absence exactly as a restart is, so it
-				// moves the same clock. Nothing older than this is ours to
-				// judge, and a run that really did die while we slept still
-				// earns its judgement - on a pulse measured awake, one
-				// timeouts.heartbeat later.
+
 				rearmAbsence()
 				last = nowWall()
 				time.Sleep(time.Duration(tick) * time.Second)
@@ -707,13 +624,7 @@ func main() {
 					swept = sweepCrashed(conf)
 				}
 				recordLimits(conf)
-				// The same stall, asked before the sweep that closes runs on
-				// silence, not only before weigh. The VM froze inside this
-				// round for five hours on 2026-11-05 - after recordLimits had
-				// written at 04:18:55 and before sweepAbandoned looked - so the
-				// guard at the top had already passed and the one below came
-				// too late: run 4ef880b4 was closed ABANDONED on its first
-				// awake second, for the night it slept through.
+
 				if stalled := nowWall() - last; stalled > float64(tick)*3 {
 					log.Printf("ammit: this round waited %.0fs before sweeping "+
 						"against a %ds tick - the silence was ours; re-arming "+
@@ -723,16 +634,7 @@ func main() {
 				sweepAbandoned(conf)
 				sweepQueue(conf)
 				sweepActions(conf)
-				// The late-tick guard above measures from one round's start to
-				// the next, so a round that starts on time and then waits on the
-				// writer inside it is not late by that measure - and it judges
-				// the moment the wait ends, before the gateway has delivered what
-				// it held meanwhile. Run 6d42457b: a round waited about 400s, then
-				// read a pulse of 435s against 120 from a runner whose heartbeats
-				// sat in the gateway's queue behind a POST ammit had not answered,
-				// and stop_run went off at a run that was working on three
-				// branches. A round this late by the time it weighs is our
-				// absence too.
+
 				if stalled := nowWall() - last; stalled > float64(tick)*3 {
 					log.Printf("ammit: this round waited %.0fs before weighing "+
 						"against a %ds tick - the silence was ours; re-arming "+
@@ -740,20 +642,15 @@ func main() {
 					rearmAbsence()
 				}
 				weigh(conf)
-				// After weigh, so a run it closed this round is read as
-				// dropped this round; before pumpQueue, so a fix or a resume
-				// it queues is started in the same round when a slot is free.
+
 				watchdogTick(conf)
 				keepTick(conf)
 				pumpQueue(conf)
 				cooldown(conf)
-				// Every tick: deciding whether there is anything to archive is one
-				// indexed count, and an hourly guard only made it harder to tell
-				// whether archiving works at all.
+
 				archive(conf)
 			}
-			// Next month's events table, made while this one still has days
-			// left; a no-op on every tick but the first of a month.
+
 			if err := ensurePartitions(context.Background(), time.Now()); err != nil {
 				log.Printf("ammit: %v", err)
 			}
@@ -768,16 +665,12 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not json"})
 			return
 		}
-		// Every reader selects by kind; a body of null, 5 or {"kind": 5} was
-		// kept as a kindless row that no query ever finds and every count sees.
+
 		if e.s("kind") == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "kind is required"})
 			return
 		}
-		// What is kept is what RECORD.md lists, and the sender is told the
-		// rest went nowhere. A client that has been reporting a field for a
-		// month into a column that does not exist finds out on its first
-		// send rather than on the day somebody goes looking for the number.
+
 		kept, dropped := recordOf(e)
 		store(kept)
 		reply := map[string]any{"ok": true}
@@ -786,11 +679,7 @@ func main() {
 		}
 		writeJSON(w, http.StatusAccepted, reply)
 	})
-	// Taking waiting rows out of the line: one by id, or all of them (?name=
-	// narrows to one ticket). A running row is a live run and is stopped
-	// through the gateway's stop, not here. 2026-10-27: a stale watchdog cycle
-	// (WD-9a6e5611-3) sat waiting behind APF-3301 and the only way to take it
-	// out was an UPDATE on the database by hand.
+
 	withdrawWaiting := func(query string, args ...any) int64 {
 		mu.Lock()
 		defer mu.Unlock()
@@ -829,11 +718,9 @@ func main() {
 			return
 		}
 		payload, _ := json.Marshal(in.Payload)
-		// A resume goes through ticket_actions; a person's is always queued,
-		// and replaces or joins what holds the ticket (actions.go).
+
 		id, queueNote := queueByRequest(in.Name, string(payload))
-		// A member's start (hands.go) is a hand on the record; any other
-		// queueing writes what it always wrote.
+
 		if who := memberOf(r); who != nil {
 			judgeBy(who, "hand", "", in.Name, "hand.start_run", 0, 0, "start_run",
 				fmt.Sprintf("queued %d", id))
@@ -844,21 +731,21 @@ func main() {
 		}
 		writeJSON(w, http.StatusCreated, reply)
 	})
-	// What the deploy is doing, so a run can decline to start into it.
+
 	mux.HandleFunc("POST /deploy", func(w http.ResponseWriter, r *http.Request) {
 		putDeploy(db, &mu, w, r)
 	})
 	mux.HandleFunc("GET /deploy", func(w http.ResponseWriter, r *http.Request) {
 		getDeploy(db, &mu, w, r)
 	})
-	// What a run undertook to cover, and what proves it. See coverage.go.
+
 	mux.HandleFunc("POST /coverage", func(w http.ResponseWriter, r *http.Request) {
 		putCoverage(db, &mu, w, r)
 	})
 	mux.HandleFunc("GET /coverage", func(w http.ResponseWriter, r *http.Request) {
 		getCoverage(db, &mu, w, r)
 	})
-	// The proofs of each test, and the one door to their files. See evidence.go.
+
 	evidence, evidenceUnconfigured = openEvidenceStore()
 	if evidence == nil {
 		log.Printf("ammit: evidence store off - POST /evidence answers 503: %s", evidenceUnconfigured)
@@ -872,16 +759,14 @@ func main() {
 	mux.HandleFunc("GET /evidence/file/{sha256}", func(w http.ResponseWriter, r *http.Request) {
 		serveEvidenceFile(db, &mu, evidence, w, r)
 	})
-	// What a product's runs learned about switching its features on and where
-	// its tests can run. See kb.go.
+
 	mux.HandleFunc("POST /kb", func(w http.ResponseWriter, r *http.Request) {
 		putKB(db, &mu, w, r)
 	})
 	mux.HandleFunc("POST /kb/stale", func(w http.ResponseWriter, r *http.Request) {
 		staleKB(db, &mu, w, r)
 	})
-	// The same base in words: documents chunked and embedded, and a question
-	// answered with the nearest chunks and their citations (kb_docs.go).
+
 	mux.HandleFunc("POST /kb/docs", func(w http.ResponseWriter, r *http.Request) {
 		putKBDoc(&mu, w, r)
 	})
@@ -901,10 +786,7 @@ func main() {
 		getKB(db, &mu, w, r)
 	})
 	mux.HandleFunc("POST /documents", func(w http.ResponseWriter, r *http.Request) {
-		// A phase's artefact — a framework map, the requirements, a report. The
-		// body goes to a file and the row keeps the path: a run's map is over a
-		// megabyte, and a database that swallows those is a database nobody
-		// wants to keep for a year.
+
 		var raw map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not json"})
@@ -928,9 +810,7 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "kind and body are required"})
 			return
 		}
-		// The same closed list as an event's: a document is a run, a kind, a
-		// phase and a body, and anything else sent alongside is named back
-		// rather than kept.
+
 		var dropped []string
 		for sentField := range raw {
 			known := false
@@ -947,12 +827,7 @@ func main() {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		// Nanoseconds, not seconds: two branches of a fan-out end in the same
-		// second and the second one used to overwrite the first one's file.
-		//
-		// And exclusively: a clock that ticks in microseconds (macOS) handed two
-		// of forty concurrent posts the same name, and the later one wrote over
-		// the earlier. A taken name gets a suffix instead.
+
 		base := fmt.Sprintf("%s/%s-%d", dir, safeName(in.Kind), time.Now().UnixNano())
 		path := base
 		var file *os.File
@@ -992,9 +867,7 @@ func main() {
 	})
 	mux.HandleFunc("GET /documents", func(w http.ResponseWriter, r *http.Request) {
 		if id := r.URL.Query().Get("id"); id != "" {
-			// One document, by its row: what a run restores its directory from
-			// when the volume lost it. The newest-of-a-kind form below cannot
-			// walk a run's phases; this can.
+
 			var path string
 			mu.Lock()
 			err := db.QueryRow(`SELECT path FROM documents WHERE id=?`, id).Scan(&path)
@@ -1007,7 +880,7 @@ func main() {
 			return
 		}
 		if run := r.URL.Query().Get("run"); run != "" && r.URL.Query().Get("kind") != "" {
-			// The newest of that kind, as the file itself.
+
 			var path string
 			mu.Lock()
 			err := db.QueryRow(`SELECT path FROM documents WHERE run=? AND kind=?
@@ -1024,10 +897,7 @@ func main() {
 		rows2json(w, `SELECT id, at, run, kind, coalesce(phase,'') phase, bytes, path
 		              FROM documents ORDER BY id DESC LIMIT 200`)
 	})
-	// One free-form question against the whole record, for the chat, the CLI
-	// and anybody with curl. SELECT only - the same seatbelt the saved charts
-	// wear - because this service's tables are the pipeline's memory, and a
-	// memory that a query can edit is not a record.
+
 	mux.HandleFunc("GET /query", func(w http.ResponseWriter, r *http.Request) {
 		sqlText := r.URL.Query().Get("sql")
 		if sqlText == "" {
@@ -1042,12 +912,6 @@ func main() {
 		writeJSON(w, http.StatusOK, rows(r.Context(), sqlText))
 	})
 
-	// The same levers ammit pulls, offered to a hand. The command must be one
-	// limits.yml already names - stop_run, retry_phase, start_run - so a chat
-	// or a CLI can never do anything the config did not spell out, and every
-	// pull is a judgement row with scope "hand": a stop ordered in
-	// conversation reads in the record exactly like one a limit ordered.
-	// A member's approval the orchestrator decided, on the record (hands.go).
 	mux.HandleFunc("POST /hand", postHand)
 	mux.HandleFunc("POST /act", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -1070,9 +934,7 @@ func main() {
 				map[string]string{"error": "no command named " + in.Command + " in limits.yml"})
 			return
 		}
-		// Only what the caller actually said: an absent field must stay a hole
-		// so act()'s never-filled guard refuses the command, rather than a
-		// silent "" that turns stop_run into touching /runs//.cancel.
+
 		ctx := map[string]string{}
 		for field, fieldText := range map[string]string{
 			"run": in.Run, "name": in.Name, "phase": in.Phase,
@@ -1104,37 +966,20 @@ func main() {
 			}
 			ctx[byPerson] = "yes"
 		}
-		// A stop ordered here is a person's ticket action (actions.go).
+
 		ctx[actionOwner] = "person"
 		outcome := act(in.Command, conf, ctx)
 		judgeBy(hand, "hand", in.Run, in.Name, "hand."+in.Command, 0, 0, in.Command, outcome)
 		writeJSON(w, http.StatusOK, map[string]string{"outcome": outcome})
 	})
 
-	// What the watchdog has seen drop and what it did about it: every drop
-	// with its evidence and every fix/merge/resume cycle, or one chain's when
-	// ?run= names a run in it. The fix run reads its history here.
 	mux.HandleFunc("GET /watchdog", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, watchdogState(r.URL.Query().Get("run")))
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "db": dbLabel(dsn)})
 	})
-	// `usd` here is the run's spend by the one arithmetic, not the bill alone.
-	// The stored column holds what the SDK billed, and a session that was ended
-	// from outside -- stopped by a limit, cut at the context line, killed with
-	// its container -- never bills. On run 0ad6a8c6 that was $29.25 of $69.27,
-	// and the row said $40.02: not the number anybody was charged, and the one
-	// every dashboard and every summary read.
-	// The row carries the phase the run is actually in, from its latest event.
-	//
-	// It did not, and every watcher then had to guess: the obvious guess is the
-	// last line of the run's spend file, which is written when a phase ENDS, so
-	// a two-second shell gate that finished after a long phase started sits
-	// there as "the current phase" for as long as that phase runs. One watch
-	// reported `funcreqrules` for an hour while `implementing` was running, and
-	// the person reading it was told the wrong thing the whole time. A fact
-	// nobody has to derive cannot be derived wrongly.
+
 	mux.HandleFunc("GET /runs", func(w http.ResponseWriter, r *http.Request) {
 		rows2json(w, `SELECT r.*, `+spentExpr+` AS usd,
 		                (SELECT e.phase FROM events e
@@ -1149,16 +994,7 @@ func main() {
 		                     ELSE 'running' END AS state
 		              FROM runs r ORDER BY r.started DESC NULLS LAST LIMIT 50`)
 	})
-	// The stack lease: POST to take it, DELETE to give it back, GET to ask.
-	//
-	// Whoever is about to replace containers takes it first and looks for a
-	// live run second; whoever is about to start a run asks for it first and
-	// opens its row second. Both orders are "mark, then look", which is what
-	// makes the two checks a gate instead of two races.
-	//
-	// A holder that dies without giving it back must not wedge the machine, so
-	// every lease carries its own deadline and an expired one is not a lease.
-	// Re-taking a lease you already hold is not a conflict: it extends it.
+
 	mux.HandleFunc("POST /lease", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Name   string  `json:"name"`
@@ -1208,9 +1044,7 @@ func main() {
 				map[string]string{"error": "name and holder are required"})
 			return
 		}
-		// Only the holder gives it back. A deploy that timed out and a deploy
-		// that started afterwards are two different holders, and the late one
-		// must not release the live one's lease on its way out.
+
 		mu.Lock()
 		release, _ := db.Exec(`DELETE FROM leases WHERE name=? AND holder=?`, leaseName, holder)
 		mu.Unlock()
@@ -1244,11 +1078,6 @@ func main() {
 		rows2json(w, `SELECT * FROM gates ORDER BY id DESC LIMIT 500`)
 	})
 
-	// Every call, newest first. ?run= narrows it; ?repeats=1 keeps only the ones
-	// that had already run — which is the question this table was added for.
-	// What a run executed, asked for by run or listed newest first. The point of
-	// keeping it is comparing two runs and knowing whether they ran the same
-	// thing; that question is a query now rather than a git archaeology.
 	mux.HandleFunc("GET /flows", func(w http.ResponseWriter, r *http.Request) {
 		where, whereArgs := "1=1", []any{}
 		if run := r.URL.Query().Get("run"); run != "" {
@@ -1270,17 +1099,12 @@ func main() {
 			` ORDER BY id DESC LIMIT 2000`, whereArgs...)
 	})
 
-	// The same calls, added up: what ran more than once and how often. One row
-	// per distinct call rather than per occurrence, because "this session made
-	// four hundred and fifty-five calls" is not a finding and "it ran this one
-	// eleven times" is.
 	mux.HandleFunc("GET /calls/repeated", func(w http.ResponseWriter, r *http.Request) {
 		where, whereArgs := "1=1", []any{}
 		if run := r.URL.Query().Get("run"); run != "" {
 			where, whereArgs = where+" AND run=?", append(whereArgs, run)
 		}
-		// kind, tool and target are the signature's: one call, written down
-		// the same way each time. max() is how Postgres is told so.
+
 		rows2json(w, `SELECT max(run) AS run, agent, branch, max(kind) AS kind,
 		              max(tool) AS tool, max(target) AS target,
 		              signature, count(*) AS times, round(sum(seconds),1) AS seconds
@@ -1289,16 +1113,12 @@ func main() {
 		              HAVING count(*) > 1 ORDER BY times DESC LIMIT 500`, whereArgs...)
 	})
 
-	// And by what was touched rather than how: the same file read with Read,
-	// then with cat, then with three sed windows is five calls and one target.
 	mux.HandleFunc("GET /calls/targets", func(w http.ResponseWriter, r *http.Request) {
 		where, whereArgs := "1=1", []any{}
 		if run := r.URL.Query().Get("run"); run != "" {
 			where, whereArgs = where+" AND run=?", append(whereArgs, run)
 		}
-		// Every kind that touched it, not whichever row the group happened to
-		// yield: a file that was searched six times and written once came back
-		// labelled "write", which is the opposite of what it says.
+
 		rows2json(w, `SELECT max(run) AS run, agent, branch, target,
 		              string_agg(DISTINCT kind, ',') AS kinds,
 		              count(*) AS times, count(DISTINCT signature) AS ways
@@ -1307,26 +1127,6 @@ func main() {
 		              HAVING count(*) > 1 ORDER BY times DESC LIMIT 500`, whereArgs...)
 	})
 
-	// What waiting on the model actually bought. A request_end carries how long
-	// it took and how much came back, and until now both went into the events
-	// table and stayed there: the client had been sending the size for a week
-	// and nothing could read it.
-	//
-	// The pair is the point. Sixty-seven requests of one run's ten thousand took
-	// a quarter of all the time spent waiting, every one of them ok and without
-	// an error, and there was no way to tell nine minutes of long answer from
-	// nine minutes of stall. Now there is — the row says both.
-	//
-	// ?slow= puts the longest first instead of the newest, which is the order
-	// you want the moment you are asking this question at all.
-	//
-	// Spans ammit closed itself are not requests and are left out. A run whose
-	// worker was killed leaves its spans open, ammit shuts them at the run's
-	// end and records the age as the duration, and those ages are hours: the
-	// first answer this endpoint ever gave was five "requests" averaging
-	// twenty-five hours, which is a killed run's bookkeeping sorted to the top
-	// of a list about slowness. ?closed= brings them back for anyone asking
-	// about the closing rather than about the waiting.
 	mux.HandleFunc("GET /requests", func(w http.ResponseWriter, r *http.Request) {
 		where, whereArgs := "kind='request_end'"+notClosed(r), []any{}
 		if run := r.URL.Query().Get("run"); run != "" {
@@ -1348,21 +1148,6 @@ func main() {
 		              ORDER BY `+order+` LIMIT 2000`, whereArgs...)
 	})
 
-	// The same requests added up per agent, which is where the question starts:
-	// who waits, for how long in total, and what they get per second of it. A
-	// phase whose tokens-per-second is an order off its neighbours' is not slow
-	// because the answers are long.
-	//
-	// Tokens, not bytes: the client sent `out` as characters of visible text
-	// for some messages and the SDK's token count for others, so a sum over
-	// this column added two units together. It is tokens throughout now, and
-	// a ResultMessage — which carries the session's cumulative output, not one
-	// request's — no longer lands here at all.
-	// How long the model takes to answer, per phase and model, over the last
-	// ?days= (default 7): the rows model_answers keeps on ingest, so this is a
-	// read of a few thousand narrow rows, not of the event stream. ?min= drops
-	// a phase/model with fewer answers (default 20). ?by=day answers from the
-	// daily rollup instead: one row per day, phase and model.
 	mux.HandleFunc("GET /stats/model-turns", func(w http.ResponseWriter, r *http.Request) {
 		days, err := strconv.ParseFloat(r.URL.Query().Get("days"), 64)
 		if err != nil || days <= 0 {
@@ -1374,9 +1159,7 @@ func main() {
 		}
 		untilMs := time.Now().UnixMilli()
 		from := untilMs - int64(days*86400*1000)
-		// One run's answers, for the gate that rotates a phase's model: no
-		// window and no minimum count - a phase that answered twice in this run
-		// is judged on those two answers.
+
 		if run := r.URL.Query().Get("run"); run != "" {
 			where, whereArgs := "run ILIKE ? AND phase <> '' AND model IS NOT NULL", []any{run + "%"}
 			if branches, ok := r.URL.Query()["branch"]; ok {
@@ -1419,16 +1202,6 @@ func main() {
 		              ORDER BY seconds DESC NULLS LAST LIMIT 500`, whereArgs...)
 	})
 
-	// Is anything running right now — asked by whoever is about to disturb it.
-	//
-	// Not "is there a row without a finish": a run whose worker was killed leaves
-	// one of those behind for as long as it takes something to notice, and on 21
-	// August that was fourteen hours. A run that is alive says so continuously —
-	// a turn, a call, a phase — so this asks when it last said anything.
-	//
-	// ?quiet= is how long a run may be silent and still count as running.
-	// Default two minutes: longer than any gap a working run leaves, shorter than
-	// any outage worth deploying over.
 	mux.HandleFunc("GET /inflight", func(w http.ResponseWriter, r *http.Request) {
 		quiet := 120.0
 		if quietParam := r.URL.Query().Get("quiet"); quietParam != "" {
@@ -1459,7 +1232,7 @@ func main() {
 					}
 				}
 			}
-			_ = openRows.Err() // a cut-off read is the shorter list it always was
+			_ = openRows.Err()
 			closeRows(openRows)
 		}
 		mu.Unlock()
@@ -1470,9 +1243,6 @@ func main() {
 		logEncode(json.NewEncoder(w).Encode(map[string]any{"quiet_allowed": quiet, "running": out}))
 	})
 
-	// What the services themselves said. Their own logs lived in their
-	// containers, which are recreated by every deploy — so the record of a
-	// failure outlived the failure by minutes.
 	mux.HandleFunc("GET /logs", func(w http.ResponseWriter, r *http.Request) {
 		where, whereArgs := "kind='service_log'", []any{}
 		if run := r.URL.Query().Get("run"); run != "" {
@@ -1504,16 +1274,13 @@ func main() {
 
 	serveCompare(mux)
 	serveSearch(mux)
-	// The contract as data: what the envelope carries, what each kind adds,
-	// and what has been turned away since this process started.
+
 	mux.HandleFunc("GET /record", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, recordPage())
 	})
 
 	serveCharts(mux)
-	// The charts are this service's own page now, on its own port. The variable
-	// stays so a deployment that still points at a Grafana can, but the default
-	// is us.
+
 	serveUI(mux, confPath, env("AMMIT_CHARTS_URL", "/charts"))
 	serveProduct(mux, env("AMMIT_PRODUCT", "/data/config/product.yml"))
 	serveTickets(mux, env("AMMIT_TICKETS", "/data/config/tickets.json"))
@@ -1524,14 +1291,6 @@ func main() {
 	log.Fatal(server.ListenAndServe())
 }
 
-// archive moves finished runs older than retention.days into the archive
-// schema, and leaves the live tables small.
-//
-// Nothing is thrown away. It was a file per month while the record was SQLite
-// (archive/ammit-2026-08.db, ATTACHed to read); in Postgres it is the same
-// tables under archive., in the same database, so an old run is a query away:
-// SELECT * FROM archive.events WHERE run = '...'. Deleting history to keep a
-// dashboard fast is a trade nobody should have to make.
 func archive(conf Config) {
 	days, ok := conf.num("retention", "days")
 	if !ok {
@@ -1539,12 +1298,6 @@ func archive(conf Config) {
 	}
 	cutoff := float64(time.Now().Add(-time.Duration(days*24)*time.Hour).UnixNano()) / 1e9
 
-	// Never while a run is live. The archive held SQLite's write lock for as
-	// long as it copied, and on 2026-10-04 it began at 15:49 with nine claim
-	// branches of APF-1933 in flight: no event of theirs was recorded for the
-	// length of it. Postgres does not stop the writers, but a run that is live
-	// is still the wrong moment to move a thousand runs' rows; a quiet stack
-	// archives the same rows a little later.
 	if len(openRuns()) > 0 {
 		return
 	}
@@ -1570,8 +1323,7 @@ func archive(conf Config) {
 		`CREATE TABLE IF NOT EXISTS archive.runs (LIKE public.runs)`,
 		`CREATE TABLE IF NOT EXISTS archive.events (LIKE public.events)`,
 		`CREATE TABLE IF NOT EXISTS archive.judgements (LIKE public.judgements)`,
-		// An archive made before judgements had them gets them in the same
-		// order, so SELECT * still lines up.
+
 		`ALTER TABLE archive.judgements ADD COLUMN IF NOT EXISTS member TEXT`,
 		`ALTER TABLE archive.judgements ADD COLUMN IF NOT EXISTS member_name TEXT`,
 		`ALTER TABLE archive.judgements ADD COLUMN IF NOT EXISTS via TEXT`,
@@ -1590,10 +1342,7 @@ func archive(conf Config) {
 		 (SELECT run FROM runs WHERE finished IS NOT NULL AND finished < ?)`,
 		`INSERT INTO archive.judgements SELECT * FROM judgements WHERE run IN
 		 (SELECT run FROM runs WHERE finished IS NOT NULL AND finished < ?)`,
-		// The index goes with the events it mirrors, and goes first, while
-		// their ids are still here to join on. A hit whose event has been
-		// archived is a row /search hands back with a link that fetches
-		// nothing.
+
 		`DELETE FROM search_text WHERE source='event' AND ref IN
 		 (SELECT id FROM events WHERE run IN
 		   (SELECT run FROM runs WHERE finished IS NOT NULL AND finished < ?))`,
@@ -1601,8 +1350,7 @@ func archive(conf Config) {
 		 (SELECT run FROM runs WHERE finished IS NOT NULL AND finished < ?)`,
 		`DELETE FROM judgements WHERE run IN
 		 (SELECT run FROM runs WHERE finished IS NOT NULL AND finished < ?)`,
-		// The newest row of each limit stays behind whatever its age: it is what
-		// the limit is now, and a chart with no starting point draws nothing.
+
 		`INSERT INTO archive.limits SELECT * FROM limits WHERE at < ?
 		 AND id NOT IN (SELECT max(id) FROM limits GROUP BY name)`,
 		`DELETE FROM limits WHERE at < ?
@@ -1619,13 +1367,10 @@ func archive(conf Config) {
 		log.Printf("ammit: archiving stopped (%v)", err)
 		return
 	}
-	// The search index is a column of the rows it indexes, so the rows that
-	// left took their words with them; there is nothing to rebuild and no file
-	// to VACUUM - autovacuum reclaims the space.
+
 	log.Printf("ammit: archived %d run(s) older than %.0f days into the archive schema", due, days)
 }
 
-// safeName keeps a run's own name out of the filesystem's business.
 func safeName(s string) string {
 	if s == "" {
 		return "unnamed"
@@ -1643,16 +1388,13 @@ func safeName(s string) string {
 	if len(safe) > 80 {
 		safe = safe[:80]
 	}
-	// A leading dot is how "." and ".." climb out of the directory this name
-	// is joined onto; a run called ".." wrote its documents beside the store.
+
 	for index := 0; index < len(safe) && safe[index] == '.'; index++ {
 		safe[index] = '_'
 	}
 	return string(safe)
 }
 
-// runnerCaller is the address a request came from when that is agent-runner,
-// directly or through a proxy, and "" otherwise.
 func runnerCaller(r *http.Request) string {
 	runner, _ := net.DefaultResolver.LookupHost(r.Context(), "agent-runner")
 	from := []string{r.RemoteAddr, r.Header.Get("X-Real-Ip")}

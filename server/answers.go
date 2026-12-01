@@ -8,37 +8,6 @@ import (
 	"time"
 )
 
-// How long the model takes to answer.
-//
-// A request_end is one message off the SDK's iterator, not one model turn:
-// a turn that thinks for forty seconds arrives as thirty thinking_tokens
-// SystemMessages and then the AssistantMessage, each its own "request", and
-// `session` is the request again. Averaging requests gave ~1s "turns" that
-// were really slices of one; summing by request id added up unrelated
-// sessions, because a request id restarts at #1 in every session and every
-// fan-out branch.
-//
-// So the unit is an answer, per stream (run, branch, agent, phase), in the
-// order the messages came:
-//
-//   - a wait that is not for the model (a tool ran) starts the clock again;
-//   - a model wait that is really the agent idling - its own background
-//     command finishing (Task*Message), a rate-limit notice, the result
-//     message - is not the model thinking: it is kept aside, per phase, as
-//     background or retry time, and not added to any answer;
-//   - every other model wait adds its seconds, api_retry back-offs included
-//     (they are also counted as the answer's retry_s);
-//   - an AssistantMessage is the answer: the seconds so far are one row of
-//     model_answers, and the clock starts again.
-//
-// The model is the turn events' for the same (run, branch, agent) - the
-// largest name, as the reference query took it. It is often not known when
-// the answer is made (a turn event is flushed when the next turn opens), so
-// an answer may sit with no model until the first turn of its stream lands.
-//
-// Rows are made on ingest, never on demand; the history is replayed through
-// the same code once, in slices of time, with the lock let go between slices.
-
 var answerIdle = map[string]string{
 	"TaskNotificationMessage": "background",
 	"TaskStartedMessage":      "background",
@@ -58,8 +27,7 @@ type bucket struct {
 var (
 	answerStreams = map[streamKey]*answerAcc{}
 	streamModels  = map[agentKey]string{}
-	// False until the replay has caught up; until then store() leaves these
-	// events to the replay, which reads them from events itself.
+
 	answersLive bool
 )
 
@@ -105,8 +73,6 @@ func (b *answerBatch) exec(q string, args ...any) {
 	}
 }
 
-// add is one event: a turn names the model of its stream, a request_end moves
-// the clock.
 func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent, wait, msg string,
 	seconds float64, retry bool, model string) {
 	if at > b.last {
@@ -121,8 +87,7 @@ func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent,
 		b.exec(`INSERT INTO model_of (run, branch, agent, model) VALUES (?,?,?,?)
 		        ON CONFLICT(run, branch, agent) DO UPDATE SET model=excluded.model`,
 			run, branch, agent, model)
-		// Every answer of this stream so far moves to the model, and the
-		// buckets it leaves and joins are due again.
+
 		for _, table := range []string{"model_answers", "model_idle"} {
 			if dayRows, err := b.x.Query(`SELECT DISTINCT day, phase, coalesce(model,'') FROM `+table+`
 			        WHERE run=? AND branch=? AND agent=? AND model IS DISTINCT FROM ?`, run, branch, agent, model); err == nil {
@@ -136,7 +101,7 @@ func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent,
 						b.dirty[k] = true
 					}
 				}
-				_ = dayRows.Err() // a cut-off read is the shorter answer it always was
+				_ = dayRows.Err()
 				closeRows(dayRows)
 			}
 			b.exec(`UPDATE `+table+` SET model=? WHERE run=? AND branch=? AND agent=? AND model IS DISTINCT FROM ?`,
@@ -188,8 +153,6 @@ func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent,
 	stream.seconds, stream.retry = 0, 0
 }
 
-// flush writes the clocks that moved, the day buckets that changed, and how
-// far the replay has read.
 func (b *answerBatch) flush() {
 	for streamID := range b.touched {
 		stream := answerStreams[streamID]
@@ -220,7 +183,6 @@ func (b *answerBatch) flush() {
 	b.touched, b.dirty = map[streamKey]bool{}, map[bucket]bool{}
 }
 
-// liftAnswer is the live path, called from lift under mu.
 func liftAnswer(id int64, at float64, e event) {
 	if !answersLive {
 		return
@@ -235,9 +197,6 @@ func liftAnswer(id int64, at float64, e event) {
 	batch.flush()
 }
 
-// backfillAnswers replays the events the tables have not seen, six hours of
-// them at a time, then turns the live path on in the same locked moment as
-// the last slice, so nothing lands between the replay and the live path.
 func backfillAnswers() {
 	started := time.Now()
 	mu.Lock()
@@ -292,7 +251,7 @@ func backfillAnswers() {
 				evs = append(evs, e)
 			}
 		}
-		_ = eventRows.Err() // a cut-off read is the shorter answer it always was
+		_ = eventRows.Err()
 		closeRows(eventRows)
 		for _, pendingEvent := range evs {
 			batch.add(pendingEvent.id, pendingEvent.at, pendingEvent.kind, pendingEvent.run, pendingEvent.branch, pendingEvent.phase, pendingEvent.agent, pendingEvent.wait, pendingEvent.msg, pendingEvent.s, pendingEvent.retry, pendingEvent.m)
@@ -307,8 +266,7 @@ func backfillAnswers() {
 		}
 		if last {
 			answersLive = true
-			// A stream that stopped a day ago is not going to answer; its
-			// half-counted clock is dropped rather than kept forever.
+
 			if _, err := db.ExecContext(bg, `DELETE FROM model_streams WHERE at < ?`, now-86400); err != nil {
 				log.Printf("ammit: answers: %v", err)
 			}
@@ -331,7 +289,7 @@ func loadAnswerState() {
 				answerStreams[k] = stream
 			}
 		}
-		_ = streamRows.Err() // a cut-off read is the shorter answer it always was
+		_ = streamRows.Err()
 		closeRows(streamRows)
 	}
 	if modelRows, err := db.QueryContext(bg, `SELECT run, branch, agent, model FROM model_of`); err == nil {
@@ -342,15 +300,11 @@ func loadAnswerState() {
 				streamModels[k] = m
 			}
 		}
-		_ = modelRows.Err() // a cut-off read is the shorter answer it always was
+		_ = modelRows.Err()
 		closeRows(modelRows)
 	}
 }
 
-// answerSummary is the table the page and /stats/model-turns show, for a
-// window in milliseconds: every percentile from the answers themselves, the
-// background and retry time beside them. The positions are the reference
-// script's: the value at n/2, int(n*.9), int(n*.99) of the sorted answers.
 const answerSummary = `(WITH a AS (
     SELECT phase, model, seconds, retry_s FROM model_answers
     WHERE at*1000 >= $__from AND at*1000 <= $__to AND phase <> '' AND model IS NOT NULL),
@@ -376,7 +330,6 @@ const answerSummary = `(WITH a AS (
          round(coalesce(idle.bg,0), 0) AS background_s
   FROM g LEFT JOIN idle ON idle.phase = g.phase AND idle.model = g.model) AS model_answers_summary`
 
-// fillAnswers expands the $__model_answers macro a panel reads the summary by.
 func fillAnswers(q string) string {
 	return strings.ReplaceAll(q, "$__model_answers", answerSummary)
 }

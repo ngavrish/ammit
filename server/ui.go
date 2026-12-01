@@ -13,21 +13,6 @@ import (
 	"strings"
 )
 
-// The page where the limits are set.
-//
-// They lived in a file, which is honest and unusable at the moment it matters:
-// a run is going, it is costing more than it should, and the person who can
-// change that is editing a compose file over somebody's shoulder. So the limits
-// are fields here, next to what they are doing to the run in front of you — and
-// underneath they are still the same file, so the config stays in git and a
-// change made under pressure is a diff somebody can read later.
-//
-// Fields rather than a blob of yaml because a limit is changed in a hurry, and
-// "which of these numbers is the session one" is not a question to answer in a
-// hurry. The whole file is still one click away for what fields cannot express:
-// adding a command, renaming a section.
-//
-// One page, no framework, no build step.
 func pageHTML() string {
 	return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -333,7 +318,6 @@ load(); refresh(); setInterval(refresh, 10000);
 </body></html>`
 }
 
-// serveUI wires the page and the routes it edits the config through.
 func serveUI(mux *http.ServeMux, confPath, chartsURL string) {
 	limits := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -346,8 +330,7 @@ func serveUI(mux *http.ServeMux, confPath, chartsURL string) {
 			http.NotFound(w, r)
 			return
 		}
-		// Every view has a path of its own; this one had the root, which said
-		// nothing about which view it was.
+
 		http.Redirect(w, r, "/ammit/limits", http.StatusFound)
 	})
 
@@ -361,17 +344,13 @@ func serveUI(mux *http.ServeMux, confPath, chartsURL string) {
 		logWrite(w.Write(limitsYAML))
 	})
 
-	// The whole file, for what fields cannot say: a new command, a renamed
-	// section, a comment explaining why a number is what it is.
 	mux.HandleFunc("PUT /limits.yml", func(w http.ResponseWriter, r *http.Request) {
 		posted, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		// Refuse a file the server would then fail to read: a limits file that
-		// does not parse is a pipeline with no limits, and finding that out on
-		// the next tick is too late.
+
 		if len(parseConfig(string(posted))) == 0 {
 			http.Error(w, "that does not parse as limits", http.StatusBadRequest)
 			return
@@ -380,8 +359,7 @@ func serveUI(mux *http.ServeMux, confPath, chartsURL string) {
 			http.Error(w, "refused, this breaks the limits:\n"+strings.Join(broken, "\n"), http.StatusBadRequest)
 			return
 		}
-		// A fresh install's volume has no config directory yet: the first PUT
-		// is the one that seeds the limits, and it must be able to.
+
 		if err := os.MkdirAll(filepath.Dir(confPath), 0o700); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -394,9 +372,6 @@ func serveUI(mux *http.ServeMux, confPath, chartsURL string) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
-	// One field at a time: {"timeouts.run": "7200"}. Values are edited in place,
-	// so the comments and the order somebody wrote survive being changed by
-	// somebody else in a hurry.
 	mux.HandleFunc("PATCH /limits.yml", func(w http.ResponseWriter, r *http.Request) {
 		var values map[string]string
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&values); err != nil {
@@ -445,11 +420,6 @@ func sortedKeys(m map[string]string) []string {
 	return sorted
 }
 
-// setValues rewrites named settings in the file and leaves everything else
-// exactly as it was — indentation, blank lines, and above all the comments,
-// which are usually the only record of why a limit is the number it is. A
-// setting the file does not have yet is added to its section, or the section is
-// added at the end.
 func setValues(text string, values map[string]string) (string, error) {
 	for setting, newValue := range values {
 		if !strings.Contains(setting, ".") {
@@ -482,8 +452,7 @@ func setValues(text string, values map[string]string) (string, error) {
 			continue
 		}
 		indent := code[:len(code)-len(strings.TrimLeft(code, " \t"))]
-		// The gap before a trailing comment is kept, so a column of aligned
-		// comments stays a column.
+
 		gap := ""
 		if comment != "" {
 			gap = strings.Repeat(" ", max(1, len(code)-len(strings.TrimRight(code, " "))))
@@ -502,8 +471,6 @@ func setValues(text string, values map[string]string) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// insertInto puts a line at the end of a section, creating the section if the
-// file has never had one.
 func insertInto(lines []string, want, line string) []string {
 	section, last := "", -1
 	for lineIndex, confLine := range lines {
@@ -528,8 +495,6 @@ func insertInto(lines []string, want, line string) []string {
 	return append(inserted, lines[last+1:]...)
 }
 
-// quoted keeps a value that would confuse the reader — a comment marker, a
-// leading or trailing space — as a quoted string.
 func quoted(value string) string {
 	if value == "" {
 		return `""`
@@ -545,19 +510,12 @@ type errNamed string
 
 func (e errNamed) Error() string { return "cannot set " + string(e) }
 
-// parseConfig is loadConfig for text that is not on disk yet.
 func parseConfig(raw string) Config {
 	return parseLimits(raw)
 }
 
-// runCeiling is the four hours a run is given; no edit through the page gives
-// it more.
 const runCeiling = 14400
 
-// limitsBroken is what an edit through the page or the API would break: no key
-// or section of the limits ammit holds goes missing, no number is zero or below (zero
-// switches a limit off - laps_watchdog 0 stopped this watchdog for 14 hours on
-// 2026-10-11), and timeouts.run stays within four hours.
 func limitsBroken(confPath, after string) []string {
 	next := parseConfig(after)
 	var out []string
@@ -577,7 +535,7 @@ func limitsBroken(confPath, after string) []string {
 			}
 		}
 	}
-	// A person's approval is never what a limit does when it fires.
+
 	for field, command := range next["actions"] {
 		if personCommands[strings.TrimSpace(command)] {
 			out = append(out, "actions."+field+" = "+command+": publishing is a person's "+
