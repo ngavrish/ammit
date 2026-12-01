@@ -44,9 +44,6 @@ func legacyStands(limits Config) Config {
 func standsOf(conf Config) []Stand {
 	stands := make([]Stand, 0, len(conf))
 	for standName, section := range conf {
-		if section["starter"] == "" {
-			continue
-		}
 		candidate := Stand{Name: standName, Starter: section["starter"], Slots: 1, Where: section["where"]}
 		if count, err := strconv.ParseFloat(section["slots"], 64); err == nil {
 			candidate.Slots = count

@@ -217,7 +217,7 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	mu.Unlock()
 	free := map[string]bool{}
 	for _, candidate := range stands {
-		free[candidate.Name] = float64(busy[candidate.Name]) < candidate.Slots && deployOK && !deployLease &&
+		free[candidate.Name] = candidate.Starter != "" && float64(busy[candidate.Name]) < candidate.Slots && deployOK && !deployLease &&
 			!held[candidate.Name] && !branchHeld[candidate.Name]
 	}
 	var id int64
@@ -351,6 +351,7 @@ func standByName(stands []Stand, name string) Stand {
 
 // placed is the payload as it is sent: on the stand chosen for it, and marked
 // as coming from this queue, so the orchestrator starts it instead of queueing
+// it again. A run sent to the host runs there (where = local).
 func placed(payload string, stand Stand) string {
 	var p map[string]any
 	if json.Unmarshal([]byte(payload), &p) != nil || p == nil {
