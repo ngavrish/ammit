@@ -127,44 +127,37 @@ func pumpQueue(conf Config) {
 // 543, 2026-11-03) waited behind WD-a20dcd5d-1, refused every tick on docker
 // ("ui-regression holds the stack"), with the host free.
 func pumpQueueSkipping(conf Config, held map[string]bool) {
-	slots := 1.0
-	if parallel, ok := conf.num("queue", "parallel"); ok {
-		slots = parallel
-	}
-	host := conf.str("context", "host_starter", "")
+	stands := loadStands()
 	mu.Lock()
 	since := float64(time.Now().Add(-24*time.Hour).UnixNano()) / 1e9
-	// A run on the host (its run_start says tags.where = local) holds the
-	// host's clone, not the runner's: counted as a docker slot, the APF-2327
-	// host run on 2026-10-12 would have held APF-3296's queue the way its
-	// stack run had for two hours the night before.
-	var docker, onHost int
-	settleScan(db.QueryRow(`SELECT count(*) FROM runs r WHERE r.finished IS NULL AND r.started > ?
-	               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run = r.run
-	                 AND e.kind = 'run_start'
-	                 AND `+whereOf("e.payload")+` = 'local')`, since).Scan(&docker))
-	settleScan(db.QueryRow(`SELECT count(*) FROM runs r WHERE r.finished IS NULL AND r.started > ?
-	               AND EXISTS (SELECT 1 FROM events e WHERE e.run = r.run
-	                 AND e.kind = 'run_start'
-	                 AND `+whereOf("e.payload")+` = 'local')`, since).Scan(&onHost))
+	busy := map[string]int{}
+	if runRows, err := db.Query(`SELECT coalesce((SELECT `+whereOf("e.payload")+` FROM events e
+	                 WHERE e.run = r.run AND e.kind = 'run_start' LIMIT 1), '')
+	               FROM runs r WHERE r.finished IS NULL AND r.started > ?`, since); err == nil {
+		for runRows.Next() {
+			var where string
+			if runRows.Scan(&where) == nil {
+				busy[standOfRun(stands, where)]++
+			}
+		}
+		_ = runRows.Err()
+		closeRows(runRows)
+	}
 	// A start that has not reported its run yet holds its stand too: between
 	// the start and its run_start the stand looks free for a tick, and a
 	// second item sent into it then waits in its runner for the clone.
-	starting := map[string]int{}
 	if standRows, err := db.Query(`SELECT coalesce(payload,'') FROM queue
 	                           WHERE state='running' AND coalesce(run,'') = '' AND started > ?`,
 		float64(time.Now().Add(-3*time.Minute).UnixNano())/1e9); err == nil {
 		for standRows.Next() {
 			var p string
 			if standRows.Scan(&p) == nil {
-				starting[standOf(p)]++
+				busy[standOfPayload(stands, p)]++
 			}
 		}
 		_ = standRows.Err() // a cut-off read is the shorter answer it always was
 		closeRows(standRows)
 	}
-	docker += starting["docker"] + starting[""]
-	onHost += starting["local"]
 	type item struct {
 		id            int64
 		name, payload string
@@ -207,7 +200,10 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	// while the job has its clone and its product (agent-runner
 	// branch_share.py). One run's fan-out spreads over both stands; a start
 	// sent into a stand doing that would wait in its runner, out of sight.
-	branchDocker, branchLocal := leaseHeld("branch-docker"), leaseHeld("branch-local")
+	branchHeld := map[string]bool{}
+	for _, candidate := range stands {
+		branchHeld[candidate.Name] = leaseHeld("branch-" + candidate.Name)
+	}
 	// Nothing starts, on either stand, while a deploy holds the `deploy`
 	// lease. The deploy takes it before it looks for live runs and keeps it
 	// until it has replaced what it replaces - ammit among them - so a start
@@ -219,8 +215,11 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	deployLease := leaseHeld("deploy")
 	releaseEndedStandLeases()
 	mu.Unlock()
-	dockerFree := float64(docker) < slots && deployOK && !deployLease && !held["docker"] && !branchDocker
-	hostFree := host != "" && onHost == 0 && !deployLease && !held["local"] && !branchLocal
+	free := map[string]bool{}
+	for _, candidate := range stands {
+		free[candidate.Name] = candidate.Starter != "" && float64(busy[candidate.Name]) < candidate.Slots && deployOK && !deployLease &&
+			!held[candidate.Name] && !branchHeld[candidate.Name]
+	}
 	var id int64
 	var name, payload, stand string
 	for _, queued := range waiting {
@@ -228,20 +227,10 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 			sayHeldForFix(queued.id, queued.name, why)
 			continue
 		}
-		switch standOf(queued.payload) {
-		case "local":
-			if hostFree {
-				stand = "local"
-			}
-		case "docker":
-			if dockerFree {
-				stand = "docker"
-			}
-		default:
-			if dockerFree {
-				stand = "docker"
-			} else if hostFree {
-				stand = "local"
+		for _, candidate := range stands {
+			if want := standOfPayload(stands, queued.payload); (want == "" || want == candidate.Name) && free[candidate.Name] {
+				stand = candidate.Name
+				break
 			}
 		}
 		if stand != "" {
@@ -269,16 +258,14 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 		}
 		mu.Unlock()
 	}
+	chosen := standByName(stands, stand)
 	asked := payload // the row as queued, without the stand this attempt picks
-	payload = placed(payload, stand)
+	payload = placed(payload, chosen)
 	ctx := map[string]string{"name": name, "payload": payload}
 	for field, fieldValue := range conf["context"] {
 		ctx[field] = fieldValue
 	}
-	// A run of the host stand starts on the host's orchestrator.
-	if stand == "local" {
-		ctx["starter"] = host
-	}
+	ctx["starter"] = chosen.Starter
 	// The row is running before the run is started, not after. run_start ties
 	// the oldest running, unlinked row of the ticket to the run it became, and
 	// the run can report its start before the start command has returned: a
@@ -291,12 +278,8 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	logExec(db.Exec(`UPDATE queue SET state='running', started=?, payload=? WHERE id=?`,
 		float64(time.Now().UnixNano())/1e9, payload, id))
 	mu.Unlock()
-	busy := docker
-	if stand == "local" {
-		busy = onHost
-	}
 	outcome := queueStart(conf.str("actions", "on_start", "start_run"), conf, ctx)
-	judge("queue", "", name, "queue.parallel", slots, float64(busy+1), "started on "+stand, outcome)
+	judge("queue", "", name, "stands."+stand+".slots", chosen.Slots, float64(busy[stand]+1), "started on "+stand, outcome)
 	// A start the orchestrator refused names no run, and nothing will ever tie
 	// one to the row. Left running it held its stand: WD-b5ba15bd-2 (row 389,
 	// 2026-10-31) was refused "no such ticket" and kept the docker stand from
@@ -339,35 +322,45 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	}
 }
 
-// standOf is the stand a queued start asks for, by its "place": "local" (the
-// host), "docker", or "" for whichever is free. ("stand" in the same payload is
-// the run's addresses on its stand, not this.)
-func standOf(payload string) string {
+func standOfPayload(stands []Stand, payload string) string {
 	var p map[string]any
 	if json.Unmarshal([]byte(payload), &p) != nil {
 		return ""
 	}
-	if place, _ := p["place"].(string); place == "local" || place == "docker" {
+	if place, _ := p["place"].(string); standByName(stands, place).Name != "" {
 		return place
 	}
-	if where, _ := p["where"].(string); where == "local" {
-		return "local"
+	if where, _ := p["where"].(string); where != "" {
+		for _, candidate := range stands {
+			if candidate.Where == where {
+				return candidate.Name
+			}
+		}
 	}
 	return ""
+}
+
+func standByName(stands []Stand, name string) Stand {
+	for _, candidate := range stands {
+		if candidate.Name == name {
+			return candidate
+		}
+	}
+	return Stand{}
 }
 
 // placed is the payload as it is sent: on the stand chosen for it, and marked
 // as coming from this queue, so the orchestrator starts it instead of queueing
 // it again. A run sent to the host runs there (where = local).
-func placed(payload, stand string) string {
+func placed(payload string, stand Stand) string {
 	var p map[string]any
 	if json.Unmarshal([]byte(payload), &p) != nil || p == nil {
 		return payload
 	}
-	p["place"] = stand
+	p["place"] = stand.Name
 	p["queued"] = true
-	if stand == "local" {
-		p["where"] = "local"
+	if stand.Where != "" {
+		p["where"] = stand.Where
 	}
 	encoded, err := json.Marshal(p)
 	if err != nil {
