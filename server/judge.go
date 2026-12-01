@@ -1169,13 +1169,21 @@ func whereOf(payload string) string {
 		`->'tags'->'resolved'->>'where', ` + payload + `->'tags'->'params'->>'where')`
 }
 
-// hostRun is a run whose run_start says where = local: it runs on the
-// host, not in the runner container.
+// hostRun is a run that does not run in the runner container: its run_start
+// says a `where` that a stand in stands.yml sends.
 func hostRun(run string) bool {
 	mu.Lock()
 	defer mu.Unlock()
-	var n int
-	settleScan(db.QueryRow(`SELECT count(*) FROM events WHERE run = ? AND kind = 'run_start'
-	               AND `+whereOf("payload")+` = 'local'`, run).Scan(&n))
-	return n > 0
+	var where string
+	settleScan(db.QueryRow(`SELECT coalesce(max(`+whereOf("payload")+`), '') FROM events
+	               WHERE run = ? AND kind = 'run_start'`, run).Scan(&where))
+	if where == "" {
+		return false
+	}
+	for _, candidate := range loadStands() {
+		if candidate.Where == where {
+			return true
+		}
+	}
+	return false
 }
