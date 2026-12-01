@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 import ast
-
 import subprocess
 import sys
-from pathlib import Path
-
 from collections import Counter
+from pathlib import Path
 
 OUTPUT_CALLS = {"print", "write", "debug", "info", "warning", "warn", "error", "exception", "critical", "log",
                 "fatal", "fail", "exit", "echo", "Exit", "SystemExit"}

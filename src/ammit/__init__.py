@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 
 __version__ = "0.1.0"
-__all__ = ["Run", "Phase", "Session", "send", "endpoint"]
+__all__ = ["Phase", "Run", "Session", "endpoint", "send"]
 
 _ENDPOINT = os.getenv("AMMIT_URL", "http://ammit:8099")
 _TIMEOUT = float(os.getenv("AMMIT_TIMEOUT", "3"))
@@ -49,7 +49,7 @@ def endpoint(url: str = "") -> str:
     return _ENDPOINT
 
 
-def send(kind: str, **fields) -> None:
+def send(kind: str, **fields: object) -> None:
     """One event, best-effort, off the caller's thread.
 
     Reporting must never be the reason a run is slower or stops. If the server is
@@ -83,24 +83,23 @@ class Session:
     turn, no error, no retry, is the failure this project was written for.
     """
 
-    def __init__(self, run: "Run", agent: str, branch: str = "", model: str = ""):
+    def __init__(self, run: Run, agent: str, branch: str = "", model: str = ""):
         self.run, self.agent, self.branch, self.model = run, agent, branch, model
         self.id = uuid.uuid4().hex[:12]
         self.turns = 0
         self.usd = 0.0
         self._t0 = time.time()
 
-    def __enter__(self) -> "Session":
+    def __enter__(self) -> Session:
         send("session_start", run=self.run.id, session=self.id, agent=self.agent,
              branch=self.branch, model=self.model, phase=self.run.current_phase)
         return self
 
-    def __exit__(self, exc_type, exc, traceback) -> bool:
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         send("session_end", run=self.run.id, session=self.id, agent=self.agent,
              seconds=round(time.time() - self._t0, 1), turns=self.turns,
              usd=round(self.usd, 4), failed=bool(exc_type),
              error=str(exc)[:300] if exc else "")
-        return False
 
     def turn(self, note: str = "") -> None:
         self.turns += 1
@@ -128,26 +127,25 @@ class Session:
 
 
 class Phase:
-    def __init__(self, run: "Run", phase_name: str):
+    def __init__(self, run: Run, phase_name: str):
         self.run, self.name = run, phase_name
         self._t0 = time.time()
 
-    def __enter__(self) -> "Phase":
+    def __enter__(self) -> Phase:
         self.run.current_phase = self.name
         send("phase_start", run=self.run.id, phase=self.name)
         return self
 
-    def __exit__(self, exc_type, exc, traceback) -> bool:
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         send("phase_end", run=self.run.id, phase=self.name,
              seconds=round(time.time() - self._t0, 1), failed=bool(exc_type))
         self.run.current_phase = ""
-        return False
 
 
 class Run:
     """One unit of work the outside world cares about — a ticket, a job, a build."""
 
-    def __init__(self, run_name: str, run_id: str = "", tags: dict | None = None,
+    def __init__(self, run_name: str, run_id: str = "", tags: dict[str, str] | None = None,
                  url: str = ""):
         if url:
             endpoint(url)
@@ -181,16 +179,15 @@ class Run:
         except (urllib.error.URLError, OSError) as exc:
             print(f"ammit: document {kind} not stored ({exc})", flush=True)
 
-    def note(self, note_text: str, **fields) -> None:
+    def note(self, note_text: str, **fields: object) -> None:
         send("note", run=self.id, text=note_text[:2000], **fields)
 
     def finish(self, verdict: str = "", summary: str = "") -> None:
         send("run_end", run=self.id, verdict=verdict, summary=summary[:2000],
              seconds=round(time.time() - self._t0, 1))
 
-    def __enter__(self) -> "Run":
+    def __enter__(self) -> Run:
         return self
 
-    def __exit__(self, exc_type, exc, traceback) -> bool:
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         self.finish("FAILED" if exc_type else "", str(exc)[:300] if exc else "")
-        return False
