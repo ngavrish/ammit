@@ -41,8 +41,10 @@ def at_head(path: str) -> str:
     return git("show", f"HEAD:{path}")
 
 
-def hunks(merge_base: str, path: str) -> tuple[set[int], Counter]:
-    added, removed, new_line_no = set(), Counter(), 0
+def hunks(merge_base: str, path: str) -> tuple[set[int], Counter[str]]:
+    added: set[int] = set()
+    removed: Counter[str] = Counter()
+    new_line_no = 0
     for diff_line in git("diff", "-U0", merge_base, "HEAD", "--", path).splitlines():
         if diff_line.startswith("@@"):
             new_line_no = int(diff_line.split()[2][1:].split(",")[0])
@@ -67,7 +69,7 @@ def python_comments(file_text: str) -> set[int]:
         if isinstance(ast_node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and ast_node.body:
             first = ast_node.body[0]
             if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
-                lines.update(range(first.lineno, first.end_lineno + 1))
+                lines.update(range(first.lineno, (first.end_lineno or first.lineno) + 1))
     return lines
 
 

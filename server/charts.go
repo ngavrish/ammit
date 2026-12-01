@@ -250,7 +250,7 @@ func scope(sql, run string) string {
 		ids = []string{"''"}
 	}
 	idList := strings.Join(ids, ",")
-	parts := make([]string, 0, len(runScoped))
+	scopedTables := make([]string, 0, len(runScoped))
 	for _, table := range runScoped {
 		where := fmt.Sprintf("run IN (%s)", idList)
 		if table == "events" {
@@ -259,9 +259,9 @@ func scope(sql, run string) string {
 			// A run page keeps its ticket's; the window keeps them to its time.
 			where += fmt.Sprintf(" OR (run = '' AND kind = 'learning' AND payload->>'ticket' IN (SELECT name FROM public.runs WHERE run IN (%s)))", idList)
 		}
-		parts = append(parts, fmt.Sprintf("%s AS (SELECT * FROM public.%s WHERE %s)", table, table, where))
+		scopedTables = append(scopedTables, fmt.Sprintf("%s AS (SELECT * FROM public.%s WHERE %s)", table, table, where))
 	}
-	return "WITH " + strings.Join(parts, ",\n     ") + "\n" + sql
+	return "WITH " + strings.Join(scopedTables, ",\n     ") + "\n" + sql
 }
 
 // The longest any one question may hold this service.

@@ -26,13 +26,19 @@ import os
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from typing import Self
 
 __version__ = "0.1.0"
-__all__ = ["Phase", "Run", "Session", "endpoint", "send"]
+__all__ = ["HttpRequest", "Phase", "Run", "Session", "endpoint", "fetch", "send"]
 
-_ENDPOINT = os.getenv("AMMIT_URL", "http://ammit:8099")
+_endpoint_url = [os.getenv("AMMIT_URL", "http://ammit:8099")]
 _TIMEOUT = float(os.getenv("AMMIT_TIMEOUT", "3"))
 # How often a client that cannot reach ammit says so. Every failure would
 # drown the run's own output; never would hide that nothing is being recorded.
@@ -43,10 +49,31 @@ _last_complaint = [0.0]
 
 def endpoint(url: str = "") -> str:
     """Where events go. Set once here, or through AMMIT_URL."""
-    global _ENDPOINT
     if url:
-        _ENDPOINT = url.rstrip("/")
-    return _ENDPOINT
+        _endpoint_url[0] = url.rstrip("/")
+    return _endpoint_url[0]
+
+
+_OPENER = urllib.request.build_opener()
+
+
+class HttpRequest(urllib.request.Request):
+    """A request whose URL is http or https. Anything else, file: and ftp: among
+    them, is refused before it is built."""
+
+    def __init__(self, url: str, payload: bytes | None = None,
+                 headers: Mapping[str, str] | None = None, method: str | None = None) -> None:
+        scheme = urllib.parse.urlsplit(url).scheme
+        if scheme not in ("http", "https"):
+            raise ValueError(f"ammit: {url!r} is not an http(s) URL")
+        super().__init__(url, payload, dict(headers or {}), method=method)
+
+
+def fetch(request: HttpRequest, timeout: float) -> bytes:
+    """The body the server answered with."""
+    with _OPENER.open(request, timeout=timeout) as response:
+        answer: bytes = response.read()
+    return answer
 
 
 def send(kind: str, **fields: object) -> None:
@@ -63,11 +90,11 @@ def send(kind: str, **fields: object) -> None:
 
 
 def _post(event_json: bytes) -> None:
-    req = urllib.request.Request(f"{_ENDPOINT}/events", data=event_json,
+    req = HttpRequest(f"{_endpoint_url[0]}/events", payload=event_json,
                                  headers={"Content-Type": "application/json"},
                                  method="POST")
     try:
-        urllib.request.urlopen(req, timeout=_TIMEOUT).read()
+        fetch(req, _TIMEOUT)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         now = time.time()
         if now - _last_complaint[0] > _COMPLAIN_EVERY_S:
@@ -90,7 +117,7 @@ class Session:
         self.usd = 0.0
         self._t0 = time.time()
 
-    def __enter__(self) -> Session:
+    def __enter__(self) -> Self:
         send("session_start", run=self.run.id, session=self.id, agent=self.agent,
              branch=self.branch, model=self.model, phase=self.run.current_phase)
         return self
@@ -131,7 +158,7 @@ class Phase:
         self.run, self.name = run, phase_name
         self._t0 = time.time()
 
-    def __enter__(self) -> Phase:
+    def __enter__(self) -> Self:
         self.run.current_phase = self.name
         send("phase_start", run=self.run.id, phase=self.name)
         return self
@@ -155,6 +182,10 @@ class Run:
         self._t0 = time.time()
         send("run_start", run=self.id, name=run_name, tags=tags or {})
 
+    @property
+    def started_at(self) -> float:
+        return self._t0
+
     def phase(self, phase_name: str) -> Phase:
         return Phase(self, phase_name)
 
@@ -171,11 +202,11 @@ class Run:
         document is worth the wait a turn is not."""
         payload = json.dumps({"run": self.id, "kind": kind, "phase": phase,
                               "body": document_text}).encode()
-        req = urllib.request.Request(f"{_ENDPOINT}/documents", data=payload,
+        req = HttpRequest(f"{_endpoint_url[0]}/documents", payload=payload,
                                      headers={"Content-Type": "application/json"},
                                      method="POST")
         try:
-            urllib.request.urlopen(req, timeout=max(_TIMEOUT, 30)).read()
+            fetch(req, max(_TIMEOUT, 30))
         except (urllib.error.URLError, OSError) as exc:
             print(f"ammit: document {kind} not stored ({exc})", flush=True)
 
@@ -186,7 +217,7 @@ class Run:
         send("run_end", run=self.id, verdict=verdict, summary=summary[:2000],
              seconds=round(time.time() - self._t0, 1))
 
-    def __enter__(self) -> Run:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:

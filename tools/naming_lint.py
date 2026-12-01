@@ -36,8 +36,10 @@ def at_head(path: str) -> str:
     return git("show", f"HEAD:{path}")
 
 
-def hunks(merge_base: str, path: str) -> tuple[set[int], Counter]:
-    added, removed, new_line_no = set(), Counter(), 0
+def hunks(merge_base: str, path: str) -> tuple[set[int], Counter[str]]:
+    added: set[int] = set()
+    removed: Counter[str] = Counter()
+    new_line_no = 0
     for diff_line in git("diff", "-U0", merge_base, "HEAD", "--", path).splitlines():
         if diff_line.startswith("@@"):
             new_line_no = int(diff_line.split()[2][1:].split(",")[0])
@@ -63,7 +65,7 @@ def generated(file_text: str) -> bool:
     return GENERATED_MARK in "\n".join(file_text.splitlines()[:5])
 
 
-def bound_names(tree_node: ast.AST) -> list:
+def bound_names(tree_node: ast.AST) -> list[tuple[str, int]]:
     if isinstance(tree_node, ast.Name) and isinstance(tree_node.ctx, ast.Store) and not tree_node.id.startswith("_"):
         return [(tree_node.id, tree_node.lineno)]
     if isinstance(tree_node, ast.arg):
@@ -86,7 +88,7 @@ def call_name(tree_node: ast.Call) -> str:
     return ""
 
 
-def python_findings(file_text: str, added: set[int]) -> list:
+def python_findings(file_text: str, added: set[int]) -> list[tuple[int, str]]:
     try:
         tree = ast.parse(file_text)
     except SyntaxError:
@@ -107,7 +109,7 @@ def python_findings(file_text: str, added: set[int]) -> list:
     return findings
 
 
-def go_short(code_text: str) -> list:
+def go_short(code_text: str) -> list[str]:
     code = code_text.split("//", 1)[0]
     if ":=" not in code:
         return []
@@ -131,7 +133,7 @@ def go_code_lines(file_text: str) -> list[tuple[int, str]]:
     return code_lines
 
 
-def go_findings(file_text: str, added: set[int]) -> list:
+def go_findings(file_text: str, added: set[int]) -> list[tuple[int, str]]:
     findings = []
     for number, code_text in go_code_lines(file_text):
         if number not in added or LIBRARY_MARK in code_text:

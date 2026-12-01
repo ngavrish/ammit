@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Bring an existing pipeline's history into ammit, once.
 
 The pipeline this was written for kept its runs, phases, sessions and transcripts
@@ -24,9 +25,13 @@ from datetime import datetime
 SEP = "\x1f"
 
 
-def psql(dsn: str, query: str) -> list[list[str]]:
-    psql_proc = subprocess.run(["psql", dsn, "-tAF", SEP, "-c", query],
-                         capture_output=True, text=True, timeout=300)
+def psql(dsn: str, query: str, **variables: str) -> list[list[str]]:
+    """Rows of one query. Values go in as psql variables (`:name` in the query),
+    never spliced into the text."""
+    assignments = [argument for variable, assigned in variables.items() for argument in ("-v", f"{variable}={assigned}")]
+    psql_proc = subprocess.run(["psql", dsn, "-tAF", SEP, *assignments],
+                               input=query + ";\n", capture_output=True, text=True,
+                               timeout=300, check=False)
     if psql_proc.returncode != 0:
         print(f"import: {psql_proc.stderr.strip()[:200]}", file=sys.stderr)
         return []
@@ -71,38 +76,38 @@ def main() -> int:
 
         for logged_at, agent, branch, phase, kind, log_text in psql(
                 options.dsn,
-                f"SELECT at, coalesce(agent,''), coalesce(branch,''), coalesce(phase,''),"
-                f" kind, replace(coalesce(body,''), chr(31), ' ') FROM logs"
-                f" WHERE run_id = {rid} ORDER BY id"):
-            payload = {"kind": "log", "run": run, "agent": agent, "branch": branch,
+                "SELECT at, coalesce(agent,''), coalesce(branch,''), coalesce(phase,''),"
+                " kind, replace(coalesce(body,''), chr(31), ' ') FROM logs"
+                " WHERE run_id = :rid ORDER BY id", rid=rid):
+            log_payload = {"kind": "log", "run": run, "agent": agent, "branch": branch,
                        "phase": phase, "level": kind, "text": log_text[:8000]}
             conn.execute(
                 "INSERT INTO events (at, kind, run, phase, session, agent, branch,"
                 " payload) VALUES (?,?,?,?,?,?,?,?)",
                 (epoch(logged_at), "log", run, phase, None, agent, branch,
-                 json.dumps(payload)))
+                 json.dumps(log_payload)))
 
         for called_at, agent, branch, seconds, turns, usd in psql(
                 options.dsn,
-                f"SELECT at, coalesce(agent,''), coalesce(branch,''),"
-                f" coalesce(seconds,0), coalesce(turns,0), coalesce(usd,0)"
-                f" FROM agent_calls WHERE run_id = {rid} ORDER BY id"):
-            payload = {"kind": "session_end", "run": run, "agent": agent,
+                "SELECT at, coalesce(agent,''), coalesce(branch,''),"
+                " coalesce(seconds,0), coalesce(turns,0), coalesce(usd,0)"
+                " FROM agent_calls WHERE run_id = :rid ORDER BY id", rid=rid):
+            session_payload = {"kind": "session_end", "run": run, "agent": agent,
                        "branch": branch, "seconds": float(seconds or 0),
                        "turns": int(float(turns or 0)), "usd": float(usd or 0)}
             conn.execute(
                 "INSERT INTO events (at, kind, run, phase, session, agent, branch,"
                 " payload) VALUES (?,?,?,?,?,?,?,?)",
                 (epoch(called_at), "session_end", run, None, None, agent, branch,
-                 json.dumps(payload)))
+                 json.dumps(session_payload)))
             conn.execute("UPDATE runs SET usd = coalesce(usd,0) + ?,"
                          " turns = coalesce(turns,0) + ? WHERE run = ?",
                          (float(usd or 0), int(float(turns or 0)), run))
 
         for phase_name, started_at, finished_at, branch in psql(
                 options.dsn,
-                f"SELECT name, started_at, coalesce(finished_at,''), coalesce(branch,'')"
-                f" FROM phases WHERE run_id = {rid} ORDER BY id"):
+                "SELECT name, started_at, coalesce(finished_at,''), coalesce(branch,'')"
+                " FROM phases WHERE run_id = :rid ORDER BY id", rid=rid):
             for kind, when in (("phase_start", started_at), ("phase_end", finished_at)):
                 if not when:
                     continue

@@ -32,16 +32,24 @@ RUNSDB = Path(os.environ.get(
 ALWAYS = {"kind", "at", "run"}
 
 
+def group_of(pattern: str, source_text: str) -> str:
+    """The first group of the pattern's match; a record.go without it is a different file."""
+    matched = re.search(pattern, source_text, re.DOTALL)
+    if matched is None:
+        raise ValueError(f"server/record.go has no match for {pattern}")
+    return matched.group(1)
+
+
 def allowlist() -> tuple[set[str], dict[str, set[str]], set[str]]:
     """The three lists in server/record.go, as sets."""
     record_go = (AMMIT / "server/record.go").read_text()
     envelope = set(re.findall(
-        r'"([^"]+)"', re.search(r"var envelope = \[\]string\{(.*?)\}", record_go, re.DOTALL).group(1)))
-    block = re.search(r"var perKind = map\[string\]\[\]string\{(.*?)\n\}\n", record_go, re.DOTALL).group(1)
+        r'"([^"]+)"', group_of(r"var envelope = \[\]string\{(.*?)\}", record_go)))
+    block = group_of(r"var perKind = map\[string\]\[\]string\{(.*?)\n\}\n", record_go)
     per = {kind_match.group(1): set(re.findall(r'"([^"]+)"', kind_match.group(2)))
            for kind_match in re.finditer(r'"([a-z_]+)":\s*\{(.*?)\}', block, re.DOTALL)}
     docs = set(re.findall(
-        r'"([^"]+)"', re.search(r"var documentFields = \[\]string\{(.*?)\}", record_go, re.DOTALL).group(1)))
+        r'"([^"]+)"', group_of(r"var documentFields = \[\]string\{(.*?)\}", record_go)))
     return envelope, per, docs
 
 
@@ -89,7 +97,7 @@ def spread_fields(spread: ast.AST, function: ast.FunctionDef,
     return None
 
 
-def dict_pairs(dict_node: ast.Dict) -> list:
+def dict_pairs(dict_node: ast.Dict) -> list[tuple[ast.expr | None, ast.expr]]:
     """The key and value nodes of a dict literal, paired."""
     return [(dict_node.keys[index], dict_node.values[index]) for index in range(len(dict_node.keys))]
 
@@ -122,11 +130,15 @@ def runsdb_sends(path: Path) -> tuple[dict[str, set[str]], set[str]]:
                 sends.setdefault(kind, set()).update(fields | ALWAYS)
             elif callee == "_post" and tree_node.args[1:] and isinstance(tree_node.args[1], ast.Dict):
                 path_arg, sent = getattr(tree_node.args[0], "value", ""), tree_node.args[1]
-                keys = {key_node.value for key_node in sent.keys if isinstance(key_node, ast.Constant)}
+                keys = {key_node.value for key_node in sent.keys
+                        if isinstance(key_node, ast.Constant) and isinstance(key_node.value, str)}
                 if path_arg == "/events":
-                    named = [getattr(value_node, "value", "?") for key_node, value_node in dict_pairs(sent)
-                             if getattr(key_node, "value", None) == "kind"]
-                    sends.setdefault(named[0] if named else "?", set()).update(keys)
+                    kind_values = [value_node.value
+                                   if isinstance(value_node, ast.Constant) and isinstance(value_node.value, str)
+                                   else "?"
+                                   for key_node, value_node in dict_pairs(sent)
+                                   if getattr(key_node, "value", None) == "kind"]
+                    sends.setdefault(kind_values[0] if kind_values else "?", set()).update(keys)
                 elif path_arg == "/documents":
                     sends.setdefault("DOCUMENT", set()).update(keys)
     return sends, unbounded
