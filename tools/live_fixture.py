@@ -25,9 +25,6 @@ import ammit
 A_RUN, A_NAME = "live-a-1", "LIVE-A"
 B_RUN, B_NAME = "live-b-1", "LIVE-B"
 
-# The client's sends are off the caller's thread and best-effort, so the
-# fixture waits for the record rather than for the sends: it asks the server
-# what it has until the counts are the ones posted.
 _SETTLE_SECONDS = 30.0
 _POLL_SECONDS = 0.25
 _IDLE_GAP_SECONDS = 300.0
@@ -66,10 +63,6 @@ def build_a() -> None:
         tester.spend(usd=0.10, tokens_in=20_000, tokens_out=500)
         calls(run, "testing", "tester", [("Bash", {"command": "pytest tests -q"})])
         tester.log("AttributeError: 'NoneType' object has no attribute 'weigh'", level="text")
-    # A phase that said nothing for five minutes. Nothing else in this fixture
-    # is quiet, so the idle column is zero everywhere but here. Anchored on the
-    # run's own start, not on now: the gap is measured to the run's first
-    # event, and now-300 came out as 299.9 whenever the calls above took 0.1s.
     ammit.send("log", run=A_RUN, phase="testing", agent="tester", level="text",
                text="bringing the environment up", at=run.started_at - _IDLE_GAP_SECONDS)
     run.document("map", "the framework map: a chartreuse thread through every step "

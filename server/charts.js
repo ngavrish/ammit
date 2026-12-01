@@ -1,19 +1,10 @@
-// What a limit is called when a person reads it, keyed by what the config
-// calls it. Served by the same map the Limits page prints.
 const LIMIT_TITLES=/*@LIMIT_TITLES@*/;
 function limitTitle(name){ return LIMIT_TITLES[name] || name }
-// A sentence with a machine name in it, said in words: "against limits.usd_per_run"
-// becomes "against the cost cap per run".
 function humanize(text){
   return String(text).replace(/\b(limits|timeouts)\.[a-z_]+/g, m=>LIMIT_TITLES[m] ? "the "+LIMIT_TITLES[m].charAt(0).toLowerCase()+LIMIT_TITLES[m].slice(1) : m);
 }
-// Twenty, told apart: seventeen containers on a palette of ten put the two
-// that mattered in the same orange. The pale ones are a shade deeper than they
-// were on the dark ground, so a line still reads against white.
 const COLORS=["#CD7F32","#0EA5E9","#10B981","#EF4444","#8B5CF6","#0891B2","#D97706","#3B82F6","#DB2777","#0D9488",
   "#EA580C","#6366F1","#16A34A","#B8862B","#A855F7","#E11D48","#0284C7","#65A30D","#C026D3","#64748B"];
-// The chart's own ink, read from the page's :root so the theme lives in one
-// place (header.go) and a chart cannot disagree with the card it sits on.
 const THEME=(()=>{
   const cs=getComputedStyle(document.documentElement);
   const v=(n,d)=>(cs.getPropertyValue(n)||"").trim()||d;
@@ -25,8 +16,6 @@ const main=document.getElementById("main");
 let panels=[], spec={};
 let local=null;
 
-// What was added and what was put away, as the server keeps it. Saved whole:
-// the file is small and a whole write cannot half-apply.
 async function fetchLocal(){
   local=await (await fetch("/charts/local")).json();
 }
@@ -41,9 +30,6 @@ async function saveLocal(){
   boot();
 }
 
-// Which clock the axis is read in. uPlot draws in whatever the browser thinks
-// local is, and a browser in a container thinks UTC — so a run at seven in the
-// evening was labelled five, with nothing on the page saying which.
 const HERE=Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC";
 const ZONES=[...new Set([HERE,"UTC","Europe/Berlin","Europe/Paris","Europe/London",
   "Europe/Moscow","America/New_York","America/Los_Angeles","Asia/Tokyo"])];
@@ -56,15 +42,11 @@ function fillZones(){
   sel.onchange=()=>{ zone=sel.value; localStorage.setItem("ammit.tz",zone); load(); };
 }
 
-// uPlot hands the axis a moment and asks for a label; this reads it in the
-// chosen zone rather than the browser's.
 function tzFmt(){
   const day=new Intl.DateTimeFormat("en-GB",{timeZone:zone,day:"2-digit",month:"short"});
   const min=new Intl.DateTimeFormat("en-GB",{timeZone:zone,hour:"2-digit",minute:"2-digit",hour12:false});
   const sec=new Intl.DateTimeFormat("en-GB",{timeZone:zone,hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});
   return (u,splits)=>{
-    // Ticks closer than a minute need the seconds, or the axis reads 21:25
-    // 21:25 21:26 21:26 and looks broken.
     const fine=splits.length>1 && splits[1]-splits[0]<60;
     return splits.map((t,i)=>{
       const d=new Date(t*1000);
@@ -79,13 +61,6 @@ function hours(){
   return on ? +on.dataset.h : 12;
 }
 
-// Open on a window that holds something.
-//
-// Twelve hours was the default and the last run was the day before yesterday, so
-// the page opened empty and three of the four lengths were indistinguishable from
-// each other — every one of them showed nothing, so switching between them did
-// nothing. The smallest window that reaches the newest run is the one worth
-// opening on.
 let pickedWindow=false;
 async function windowForNewest(){
   if(pickedWindow) return; pickedWindow=true;
@@ -101,15 +76,9 @@ async function windowForNewest(){
   }catch(e){/* leave the default */}
 }
 let runs=[], scope="runs", chosen="";
-// The pages, as the server registers them; the ones about every run at once
-// have no window and no run.
 const PAGES=/*@PAGES@*/;
 const ALLTIME=PAGES.filter(p=>p.allTime).map(p=>p.key);
 
-// A verdict is a word this pipeline chose, and there are several for each of the
-// two outcomes. Colour is about which of the two it was. ABANDONED is neither:
-// it is what the sweeper calls a run nothing reported on, not a verdict about
-// the work, so it is grey rather than red.
 function shade(r){
   if(!r.finished) return "going";
   const v=(r.verdict||"").toUpperCase();
@@ -118,50 +87,22 @@ function shade(r){
   if(!v) return "";
   return "red";
 }
-// How long a run took, in the same words as every other span on the page.
-// It had its own arithmetic and its own units - "27h 47m", "8 min" - beside
-// dur(), which is exactly the second formatter the rule forbids: one word
-// list, one function, or the gate cannot see the label.
 function ago(sec){ return sec ? dur(sec) : "—" }
 function when(t){return new Date(t*1000).toLocaleString()}
 
-// Picking a run sends the run, and the server narrows every table to it. The
-// window still travels because some queries draw against it, and it is opened
-// wide enough to hold the whole run.
 function windowMs(){
   if(chosen){
-    // The run and the runs it continued from (?with=): the window spans them all.
     const rs=[chosen,...WITH].map(id=>runs.find(x=>x.run===id)).filter(Boolean);
-    // Whole milliseconds. started is a float of seconds, and the server reads
-    // the window as an integer: a fraction sent it back to its default.
     if(rs.length) return [Math.floor(Math.min(...rs.map(r=>r.started))*1000-2000),
       Math.ceil(Math.max(...rs.map(r=>r.finished||Date.now()/1000))*1000+2000)];
   }
   const to=Date.now();return[to-hours()*3600e3,to];
 }
-// ?with=<runs>: the runs this one continued from, so the page covers the whole
-// result rather than its last lap.
 const WITH=(new URLSearchParams(location.search).get("with")||"").split(",").map(x=>x.trim()).filter(Boolean);
 function runParam(){ return chosen?"&run="+encodeURIComponent([chosen,...WITH].join(",")):"" }
 
-// The series come back as rows of (time, metric, value) — one long table, many
-// lines. uPlot wants a column per line over one shared clock, so the rows are
-// pivoted here and gaps are left as nulls rather than joined across.
-// Seconds or milliseconds, whichever the query happened to return.
-//
-// Most of them select e.at, which is unix seconds; the window travels in
-// milliseconds because that is what Grafana's macros were written in. Dividing
-// everything by a thousand sent the seconds to 1970, and while the scale
-// followed the data that was invisible — the axis was wrong and the line was
-// there. Pinned to the window, the line left the chart entirely.
 const secs = t => t > 1e12 ? t/1000 : t;
 
-// opts.agg "sum": rows sharing a moment and a name are added rather than the
-// last one winning - the same memory reading under one phase from three
-// containers is their sum. opts.acc "cumsum": each line becomes its own
-// running total, which is what a chart of spend or tokens "as they accrued"
-// is. Both let one row-per-event query serve every colouring the heading
-// offers, where there used to be a window-function query per colouring.
 function pivot(cols,rows,opts){
   opts=opts||{};
   const ti=cols.indexOf("time"),mi=cols.indexOf("metric"),vi=cols.indexOf("value");
@@ -184,18 +125,12 @@ function pivot(cols,rows,opts){
   return {data,names};
 }
 
-// What a number on the value axis is. The panel says it in Grafana's words —
-// these charts were Grafana once — and anything it says that is not one of
-// those is taken as the unit's own name and written as it is: turns, tokens.
 function trim(v){ return String(+(+v).toFixed(2)) }
 function short(v){
   if(v==null) return "";
   const a=Math.abs(v);
   return a>=1e9 ? trim(v/1e9)+"G" : a>=1e6 ? trim(v/1e6)+"M" : a>=1e3 ? trim(v/1e3)+"k" : trim(v);
 }
-// A span of time, in words. Never a letter: "27h 47m" is a code, and the
-// axis is read by people who did not write it. Every word comes from
-// TIME_WORDS, which the server hands over and a test guards.
 const TIME_WORDS=/*@TIME_WORDS@*/;
 function count(n,one,many){ return trim(n)+" "+(n===1?one:many) }
 function dur(v){
@@ -208,8 +143,6 @@ function dur(v){
   return neg+count(d,W.day,W.days)+(h?" "+count(h,W.hour,W.hours):"");
 }
 const mb=v=>v==null?"":Math.abs(v)>=1024?trim(v/1024)+" GB":short(v)+" MB";
-// Under a second it is milliseconds, in words like the rest; from a second up
-// it is the clock.
 const ms=v=>v==null?"":Math.abs(v)<1000?count(Math.round(v),TIME_WORDS.millisecond,TIME_WORDS.milliseconds):dur(v/1000);
 const UNITS={
   currencyUSD:{name:"USD", tick:v=>"$"+short(v), val:v=>"$"+(+v).toFixed(Math.abs(v)<10?3:2)},
@@ -221,8 +154,6 @@ const UNITS={
   percent:{name:"%", tick:v=>trim(v)+"%", val:v=>Math.round(v)+"%"},
   short:{name:"", tick:short, val:trim},
 };
-// One axis, one clock: every mark in the unit its smallest mark reads in -
-// "1,800 seconds" over "1 second", never "30 minutes" over "30 seconds".
 function clockOf(U,vs){
   const k=U===UNITS.ms?1/1000:U===UNITS.m?60:1, W=TIME_WORDS;
   const nz=vs.filter(v=>v).map(v=>Math.abs(v*k)), low=nz.length?Math.min(...nz):1;
@@ -230,10 +161,7 @@ function clockOf(U,vs){
   return {name:many, tick:v=>{ if(v==null) return ""; const n=+(v*k/d).toFixed(2); return n.toLocaleString("en-US")+" "+(Math.abs(n)===1?one:many); }};
 }
 const isClock=U=>U===UNITS.s||U===UNITS.ms||U===UNITS.m;
-// Steps a clock is read in. Left to itself an axis of seconds steps by tens
-// of thousands - 5h 33m, 11h 7m - because ten is what it knows.
 const TIME_INCRS=[1,2,5,10,15,30,60,120,300,600,900,1800,3600,7200,10800,14400,21600,43200,86400,172800,604800];
-// Counts step by whole numbers: an axis of turns does not pass 0.2 of one.
 const COUNT_INCRS=[1,2,5,10,20,50,100,200,500,1000,2000,5000,10000,20000,50000,100000,200000,500000,1e6,2e6,5e6,1e7];
 function incrsOf(U){
   if(U===UNITS.s) return TIME_INCRS;
@@ -242,8 +170,6 @@ function incrsOf(U){
   if(U===UNITS.currencyUSD||U===UNITS.percent||U===UNITS.mbytes||U===UNITS.bytes||U===UNITS.short) return null;
   return COUNT_INCRS;   // turns, tokens, runs, findings, processes, requests/min - anything named
 }
-// A grid step that ends up with about five lines: on a clock one of the steps
-// above, otherwise 1, 2 or 5 times a power of ten.
 function niceStep(top,U){
   const inc=incrsOf(U);
   if(inc){ return inc.find(x=>top/x<=6)||inc[inc.length-1]; }
@@ -259,8 +185,6 @@ function unitOf(u){
   return {name:u, tick:short, val:v=>trim(v)+" "+u};
 }
 
-// The value axis is as wide as its widest label and no wider. It was seventy-
-// four pixels whatever it held, which is a lot of nothing beside "5".
 function axisWidth(u,values,i,cycle){
   const ax=u.axes[i];
   if(cycle>1) return ax._size;
@@ -270,10 +194,6 @@ function axisWidth(u,values,i,cycle){
   return Math.ceil(w);
 }
 
-// What each chart is zoomed to, kept beside the chart rather than in it: the
-// chart is thrown away and drawn again on every tick, and a zoom that lasted
-// five seconds would not be a zoom. Forgotten when the view changes - another
-// run, another span - because a time range from one is nonsense on the next.
 const zooms=new WeakMap();
 function zoomOf(box){
   const key=scope+"|"+chosen+"|"+hours();
@@ -282,41 +202,24 @@ function zoomOf(box){
   return z;
 }
 
-// The unit and the clock, big enough to read from where the chart is read.
-// The size of a tick value, a step below the panel title: it names the axis,
-// it does not compete with it.
 const LABEL_FONT='600 12px "Plus Jakarta Sans","Inter",system-ui,sans-serif';
 
-// Every query a panel has, as one table: the second one is usually the limit.
-// Only the first was read for a long time, so a chart titled "against
-// timeouts.request" never drew the timeout.
 function rowsOf(payload,by){
   let cols=null, rows=[];
   for(const s of payload.series||[]){
     if(!s||s.error||!(s.rows||[]).length) continue;
     const c=s.columns||[]; const ti=c.indexOf("time"),vi=c.indexOf("value"),li=c.indexOf("label");
-    // One set of points, coloured by whichever column the heading's switch
-    // says - agent or phase - when the query returns those instead of metric.
     let mi=c.indexOf("metric"); if(by&&c.indexOf(by)>=0) mi=c.indexOf(by);
     if(ti<0||vi<0) continue;
     if(!cols) cols=["time","metric","value","label"];
     for(const r of s.rows) rows.push([r[ti], mi<0?"value":r[mi], r[vi], li<0?null:r[li]]);
   }
-  // Content starts where the numbers do. The rule for every chart on this
-  // page, applied once, here, on the way in: rows before the first non-zero
-  // value and after the last are not drawn, so a run of zeros at the edge
-  // cannot leave a chart mostly blank. Zeros in the middle stay - they are
-  // the shape - and a limit line is not content.
   let lo=Infinity, hi=-Infinity;
   for(const r of rows){ if(LIMIT.test(String(r[1]))) continue; const v=+r[2]; if(r[2]==null||isNaN(v)||v===0) continue; const t=secs(+r[0]); if(t<lo) lo=t; if(t>hi) hi=t; }
   if(lo<=hi) rows=rows.filter(r=>{ if(LIMIT.test(String(r[1]))) return true; const t=secs(+r[0]); return t>=lo&&t<=hi; });
   return {cols:cols||[],rows};
 }
 const LIMIT=/^(limits|timeouts|loops)\.|limit|cap|ceiling/i;
-// A verdict wears its own colour, whatever position it holds in the legend:
-// green is green, a refusal is red, an abandoned run is grey, a run with no
-// verdict yet is the warm colour a running tile has. Everything else takes
-// the next colour of the palette.
 function colourFor(name,i){
   const v=String(name).toUpperCase();
   if(/ABANDON/.test(v)) return "#A0AEC0";
@@ -342,41 +245,23 @@ function drawSeries(box,payload,kind){
   const U=unitOf(payload.panel&&payload.panel.unit);
   const Z=zoomOf(box);
   const from=payload.from/1000, to=payload.to/1000;
-  // Where the data is, not counting the limit: a limit query carries one point
-  // at the start of the window so the dashed line has somewhere to begin, and
-  // that point stretched a forty-minute run across twelve hours of nothing.
-  // And only the data inside the window: a query that forgets to filter by
-  // time brings every point there has ever been, and the first of them is
-  // not where this chart starts.
   let dlo=Infinity, dhi=-Infinity;
   p.names.forEach((n,i)=>{ if(LIMIT.test(n)) return;
     p.data[i+1].forEach((v,k)=>{ if(v!=null){ const t=p.data[0][k]; if(t<from||t>to) return; if(t<dlo) dlo=t; if(t>dhi) dhi=t; } }); });
   if(dlo===Infinity){ dlo=p.data[0][0]; dhi=p.data[0][p.data[0].length-1]; }
   const legendFmt=new Intl.DateTimeFormat("en-GB",{timeZone:zone,day:"2-digit",month:"short",
     hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});
-  // The series that matters most comes first - on the chart and in the
-  // legend: sorted by peak, biggest first, the limit last. Seventeen
-  // containers in the order the database happened to return them put the
-  // one burning ten cores eleventh.
   {
     const peak=p.data.slice(1).map(col=>Math.max(...col.filter(v=>v!=null).map(Math.abs),-Infinity));
-    // A stack is drawn tallest-first and its legend reads in draw order, so
-    // for a stack the names go smallest-first and come out biggest-first.
     const asc=kind==="columns"||kind==="stacked";
     const order=p.names.map((_,i)=>i).sort((a,b)=>(LIMIT.test(p.names[a])?1:0)-(LIMIT.test(p.names[b])?1:0)||(asc?peak[a]-peak[b]:peak[b]-peak[a]));
     p.names=order.map(i=>p.names[i]); p.data=[p.data[0]].concat(order.map(i=>p.data[i+1]));
   }
   const isLim=p.names.map(n=>LIMIT.test(n));
-  // A line is a shape, and one or two points have none: a lone dot in the
-  // middle of an axis, or a slope between two runs a day apart that says
-  // nothing about the day between. One number per run is a column per run.
   if(kind==="series"||!kind){
     const sparse=p.names.every((n,i)=>LIMIT.test(n)||p.data[i+1].filter(v=>v!=null).length<=2);
     if(sparse) kind="columns";
   }
-  // What is drawn versus what is said. Stacked kinds draw running sums so the
-  // top of one series is the floor of the next, and the legend still answers
-  // with the series' own number.
   const own=p.data.slice(1);
   let cols=own, order=p.names.map((_,i)=>i);
   if(kind==="columns"||kind==="stacked"){
@@ -391,12 +276,8 @@ function drawSeries(box,payload,kind){
       }
       return col;
     });
-    // The tallest stack first, so each one shows over the one beneath it.
     order=p.names.map((_,i)=>i).filter(i=>!isLim[i]).reverse().concat(p.names.map((_,i)=>i).filter(i=>isLim[i]));
   }
-  // The data columns in the same order as the series that draw them. They
-  // were not, once: the tallest stack drew under the wrong name and the
-  // whole chart came out the colour of the last series.
   const data=[p.data[0]].concat(order.map(i=>cols[i]));
   const series=order.map(i=>{
     const n=p.names[i], color=colourFor(n,i);
@@ -410,33 +291,17 @@ function drawSeries(box,payload,kind){
   });
   const opts={
     width:box.clientWidth||900,
-    // Two thirds of the window, whatever the panel asked for. A time series
-    // squeezed into two hundred pixels is a line that goes up: the shape is the
-    // whole point of drawing it, and the shape needs room.
     height:Math.max(360, Math.round(innerHeight*0.66)),
     scales:{
-      // As wide as what came back, inside the window that was asked for. The
-      // window alone drew a forty-minute run as a hair at the right edge of
-      // twelve hours; the data alone let a run that merely overlaps a
-      // three-hour window draw all twenty-four of its own.
       x:{time:true,range:(u,min,max)=>{
         if(Z.x) return Z.x;
         const lo=Math.max(dlo,from), hi=Math.min(dhi,to);
         if(!(hi>lo)) return [lo-600, lo+600];
         const pad=(hi-lo)*0.015; return [lo-pad, hi+pad];
       }},
-      // Fitted to what is in view, unless somebody has zoomed it, in which case
-      // it stays where they put it while the time axis moves under it.
       y:{auto:()=>!Z.y, range:(u,min,max)=>Z.y||uPlot.rangeNum(min,max,0.1,true)},
-      // The limit rides the value axis without stretching it: a sixty-dollar
-      // ceiling over an eight-dollar run would flatten the run to the floor.
-      // Off the top when it is far away, and always in the legend.
       lim:{from:"y",range:(u,min,max)=>[min,max]},
     },
-    // Drag along the time axis to zoom time, along the value axis to zoom the
-    // values, and diagonally for both; double-click to have it all back. uni
-    // is how far a drag has to go in one direction before it counts as only
-    // that direction.
     cursor:{drag:{x:true,y:true,uni:30,dist:6,setScale:false},
             bind:{dblclick:(u,targ,handler)=>e=>{ Z.x=Z.y=null; u.setData(u.data); }}},
     hooks:{setSelect:[u=>{
@@ -453,16 +318,12 @@ function drawSeries(box,payload,kind){
     }]},
     axes:[{stroke:THEME.axis,grid:{stroke:THEME.grid},ticks:{stroke:THEME.tick},size:44,
            values:tzFmt(),
-           // Which clock the times are read in, said on the axis itself rather
-           // than only in a dropdown at the top of the page.
            label:"time ("+zone.replace(/_/g," ")+")",labelSize:26,labelFont:LABEL_FONT,labelGap:10},
           {stroke:THEME.axis,grid:{stroke:THEME.grid},ticks:{stroke:THEME.tick},
            size:axisWidth,
            ...(incrsOf(U)?{incrs:incrsOf(U)}:{}),
            values:(u,vs)=>{ const f=isClock(U)?clockOf(U,vs).tick:U.tick; return vs.map(v=>v==null?"":f(v)); },
            label:isClock(U)?"how long":(U.name||"value"),labelSize:22,labelFont:LABEL_FONT,labelGap:4}],
-    // The legend's moment in the same clock as the axis. Left alone uPlot
-    // writes it in the browser's zone, beside an axis that says another.
     series:[{value:(u,t)=>t==null?"—":legendFmt.format(new Date(t*1000))},...series],
   };
   box.innerHTML="";
@@ -471,9 +332,6 @@ function drawSeries(box,payload,kind){
   if(Z.y) u.setScale("y",{min:Z.y[0],max:Z.y[1]});
 }
 
-// The end of every line, as a bar: how many turns each phase took, how long
-// each run went. The limit, if the panel has one, is a dashed mark on the
-// same scale rather than a number in a corner.
 function finals(payload,by){
   const P=payload.panel||{};
   const all=rowsOf(payload,by||(P.by||[])[0]), p=pivot(all.cols,all.rows,P);
@@ -491,15 +349,6 @@ function finals(payload,by){
 function drawBars(box,payload){
   const bad=(payload.series||[]).find(s=>s&&s.error);
   if(bad){box.classList.remove("drawn");box.innerHTML='<div class=err>'+bad.error+'</div>';return}
-  // One column per row, left to right in the order they started. "Per run"
-  // means the axis is runs, not time: a row is a run (its start is the row's
-  // time, its name the label), and a chart with several numbers per run gets
-  // several columns per run, coloured by which. A row per category - turns
-  // by phase - is the same thing with the category for a label.
-  //
-  // The limit is a dashed line across, and every column knows its share of
-  // it. Drag across the columns to keep only those runs; double-click for
-  // all of them. The name and date filters at the top narrow it too.
   box._payload=payload;
   const P=payload.panel||{};
   const all=rowsOf(payload,box.dataset.by||(P.by||[])[0]); let limit=null; let rows=[];
@@ -509,8 +358,6 @@ function drawBars(box,payload){
     if(LIMIT.test(name)){ limit={name,value:v}; continue; }
     rows.push({t:secs(+r[0]),name,value:v,label:r[3]==null?null:String(r[3])});
   }
-  // agg "sum" on a bar chart: one bar per name, the rows added up - a count
-  // per phase from one row per turn.
   if(P.agg==="sum"){
     const by=new Map();
     for(const x of rows){ const g=by.get(x.name); if(g){ g.value+=x.value; g.t=Math.max(g.t,x.t); } else by.set(x.name,{t:x.t,name:x.name,value:x.value,label:null}); }
@@ -532,7 +379,6 @@ function drawBars(box,payload){
   const seen={}; gs.forEach(g=>{seen[g.title]=(seen[g.title]||0)+1});
   gs.forEach(g=>{ if(seen[g.title]>1) g.title+=" "+when.format(new Date(g.t*1000)); });
   box.dataset.metrics=metrics.concat(gs.map(g=>g.title)).join(" ");
-  // The filters at the top, when the page shows them, and the drag.
   const f=document.getElementById("filters").style.display!=="none" ? filterValues() : null;
   const total=gs.length;
   if(f){
@@ -595,16 +441,11 @@ function drawBars(box,payload){
   svg.ondblclick=()=>{Z.x=null; drawBars(box,payload);};
 }
 
-// The two axis names of an SVG chart: the value axis up the side, the other
-// along the bottom. Every chart says what its axes are; none is left to be
-// guessed from the title.
 function axisNames(W,H,L,B,yName,xName){
   return '<text transform="translate(13,'+((H-B)/2+8).toFixed(0)+') rotate(-90)" text-anchor="middle" font-size="12" font-weight="600" fill="'+THEME.label+'">'+yName+'</text>'+
     '<text x="'+(L+(W-L)/2).toFixed(0)+'" y="'+(H-4)+'" text-anchor="middle" font-size="12" font-weight="600" fill="'+THEME.label+'">'+xName+'</text>';
 }
 
-// The number under the pointer, at once. A browser's own tooltip on an SVG
-// title arrives a second late and small; this one follows the mouse.
 function hoverTips(box){
   const svg=box.querySelector("svg"); if(!svg) return;
   let tip=box.querySelector(".tip");
@@ -621,31 +462,19 @@ function hoverTips(box){
   svg.addEventListener("mouseleave",()=>{tip.style.display="none"});
 }
 
-// What the boxes at the top say, as values: a name to look for, and the days.
 function filterValues(){
   const day=id=>{const v=document.getElementById(id).value; return v?Math.floor(new Date(v).getTime()/1000):0};
   return {name:document.getElementById("q").value.trim().toLowerCase(), sf:day("sf"), st:day("st"), ff:day("ff"), ft:day("ft")};
 }
 
-// A spread, not a point: every run of the day as one candle. The query gives
-// one row per run - its day for time, its number for value - and the page
-// works out the rest: wick from the cheapest to the dearest, body across the
-// middle half (25th to 75th percentile), a line at the average. A day with
-// one run is a line with no body.
 function drawCandles(box,payload){
   const bad=(payload.series||[]).find(s=>s&&s.error);
   if(bad){box.classList.remove("drawn");box.innerHTML='<div class=err>'+bad.error+'</div>';return}
   box._payload=payload;
   const P=payload.panel||{};
   const col=box.dataset.by||(P.by||[])[0];
-  // One candle per day when the rows come by the day; one per name - agent,
-  // phase, gate - when the heading's switch says so. The spread is the
-  // same idea either way: what is usual, what is extreme, how many.
   const byName=!!(col&&col!=="time");
   const all=rowsOf(payload,byName?col:null);
-  // Over time the candles stand on buckets - five minutes, an hour, a day -
-  // chosen so the window holds a few dozen of them. Five thousand requests as
-  // five thousand points is a smear; as forty candles it is a shape.
   let lo=Infinity, hi=-Infinity;
   for(const r of all.rows){ if(LIMIT.test(String(r[1]))) continue; const t=secs(+r[0]); if(t<lo) lo=t; if(t>hi) hi=t; }
   const bucket=byName?0:(TIME_INCRS.find(x=>(hi-lo)/x<=40)||604800);
@@ -665,10 +494,6 @@ function drawCandles(box,payload){
   const W=box.clientWidth||900, H=Math.max(300,Math.round(innerHeight*0.45));
   const L=78, R=12, T=14, B=70, pw=W-L-R, ph=H-T-B;
   const top=Math.max(...stat.map(s=>s.max), limit?limit.value:0)||1;
-  // A spread that runs from a second to ten minutes is a flat line with a
-  // whisker on a linear axis: the body is a hundredth of the height. When the
-  // widest value is twenty times the typical one, the axis goes logarithmic,
-  // and the typical second and the worst ten minutes are both readable.
   const typical=(()=>{const all=[].concat(...[...by.values()]).filter(v=>v>0).sort((a,b)=>a-b); return all.length?all[Math.floor(all.length/2)]:1})();
   const log=top/Math.max(typical,1e-9)>20 && U!==UNITS.percent;
   const positive=[].concat(...[...by.values()]).filter(v=>v>0);
@@ -676,11 +501,7 @@ function drawCandles(box,payload){
   const nice=log?0:niceStep(top,U);
   const ymax=log?top*1.15:Math.ceil(top/nice)*nice;
   const y=log?(v=>T+ph-(Math.log(Math.max(v,ymin)/ymin)/Math.log(ymax/ymin))*ph):(v=>T+ph-(v/ymax)*ph);
-  // Grid lines on a log axis: every clock step in range for a clock, every
-  // power of ten times one, two and five otherwise.
   const gridAt=log?((incrsOf(U)||[1,2,5,10,20,50,100,200,500,1e3,2e3,5e3,1e4,2e4,5e4,1e5,2e5,5e5,1e6]).filter(v=>v>=ymin&&v<=ymax)):null;
-  // The body takes most of its slot: a dozen days across a wide page are a
-  // dozen wide candles, not a dozen matchsticks in a field.
   const slot=pw/stat.length, bw=Math.max(6,Math.min(72,slot*0.6));
   const day=new Intl.DateTimeFormat("en-GB",{timeZone:zone,day:"2-digit",month:"short"});
   const esc=t=>String(t).replace(/[<&"]/g,x=>x==="<"?"&lt;":x==="&"?"&amp;":"&quot;");
@@ -690,7 +511,6 @@ function drawCandles(box,payload){
   for(const v of ticks) g+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y(v)+'" y2="'+y(v)+'" stroke="'+(v?THEME.grid:THEME.zero)+'"/>'+
     '<text x="'+(L-8)+'" y="'+(y(v)+4)+'" text-anchor="end" font-size="11" fill="'+THEME.axis+'">'+esc(C.tick(v))+'</text>';
   const every=Math.ceil(stat.length/12);
-  // A bucket shorter than a day is named by its clock, a day by its date.
   const clock=new Intl.DateTimeFormat("en-GB",{timeZone:zone,hour:"2-digit",minute:"2-digit",hour12:false});
   const nameOf=s=>byName?s.k:(bucket&&bucket<86400?clock:day).format(new Date(s.t*1000));
   const noun=byName||(bucket&&bucket<86400)?(P.noun||"point"):"run";
@@ -710,9 +530,6 @@ function drawCandles(box,payload){
   hoverTips(box);
 }
 
-// Numbers, not a chart: the query returns metric, value and the unit each
-// value is read in, and each becomes a tile - the number large, the name
-// under it. For the handful of figures a page is opened to find out.
 function drawStats(box,payload){
   const s=payload.series[0]||{};
   if(s.error){box.classList.remove("drawn");box.innerHTML='<div class=err>'+s.error+'</div>';return}
@@ -722,24 +539,17 @@ function drawStats(box,payload){
   if(!rows.length){box.innerHTML='<div class=empty>nothing yet</div>';return}
   const when=new Intl.DateTimeFormat("en-GB",{timeZone:zone,day:"2-digit",month:"short",year:"numeric"});
   const esc=t=>String(t).replace(/[<&]/g,x=>x==="<"?"&lt;":"&amp;");
-  // Whole numbers with their thousands, a total is read exactly; the unit's
-  // word is under the tile, not repeated in it.
   const show=(v,u)=>{
     if(u==="moment") return when.format(new Date(secs(+v)*1000));
     const U=unitOf(u); const n=+v;
     if(U===UNITS.currencyUSD) return "$"+n.toLocaleString("en-GB",{minimumFractionDigits:2,maximumFractionDigits:2});
-    // A tile in minutes stays in minutes - "270 minutes", not "4 hours 30
-    // minutes" - because that is the unit the person asked to read it in.
     if(U===UNITS.m) return Math.round(n).toLocaleString("en-GB")+" "+TIME_WORDS.minutes;
     if(U===UNITS.s||U===UNITS.ms) return U.val(n);
-    // Billions of tokens read as billions: 4.79G, not 4,794,086,795.
     if(u==="tokens") return short(n)+" tokens";
     return Math.round(n).toLocaleString("en-GB");
   };
   box.dataset.metrics=rows.map(r=>r[mi]).join(" ");
   box.innerHTML='<div class=stats>'+rows.map(r=>'<div class=stat><b>'+esc(show(r[vi],ui<0?"":r[ui]))+'</b><span>'+esc(r[mi])+'</span></div>').join("")+'</div>';
-  // The numbers count up to where they are: a tile that appears at its
-  // value reads as static; one that arrives there reads as measured.
   const tiles=[...box.querySelectorAll(".stat b")];
   if(!matchMedia("(prefers-reduced-motion: reduce)").matches) rows.forEach((r,i)=>{
     const u=ui<0?"":r[ui]; if(u==="moment"||isNaN(+r[vi])) return;
@@ -750,9 +560,6 @@ function drawStats(box,payload){
   });
 }
 
-// Spans on a clock: when each phase or session began and ended, one row per
-// name. The query returns time (the start), metric (the row), value (the end)
-// and, if it wants a different word on the bar than on the row, label.
 function drawTimeline(box,payload){
   const bad=(payload.series||[]).find(s=>s&&s.error);
   if(bad){box.classList.remove("drawn");box.innerHTML='<div class=err>'+bad.error+'</div>';return}
@@ -763,8 +570,6 @@ function drawTimeline(box,payload){
   box.classList.toggle("drawn", spans.length>0);
   if(!spans.length){box.innerHTML='<div class=empty>nothing in this window</div>';return}
   const every=[...new Set(spans.map(x=>x.row))];
-  // Past twelve rows the chart is a page of its own; the rest fold behind a
-  // line that says how many, and one click opens them.
   const FOLD=12, folded=every.length>FOLD&&!box._unfolded;
   const rows=folded?every.slice(0,FOLD):every;
   const labels=[...new Set(spans.map(x=>x.label))];
@@ -783,7 +588,6 @@ function drawTimeline(box,payload){
         '" title="'+esc(x.label)+': '+full.format(new Date(x.start*1000))+' → '+full.format(new Date(x.end*1000))+' ('+dur(x.end-x.start)+')">'+
         (w>4?esc(x.label)+(w>14?' <i>'+dur(x.end-x.start)+'</i>':''):'')+'</span>';
     }).join("")+'</span></div>').join("");
-  // Five or six marks along the bottom, at whole minutes or hours.
   const steps=[60,120,300,600,900,1800,3600,7200,10800,21600,43200,86400];
   const step=steps.find(st=>W/st<=7)||86400;
   let ticks=""; for(let t=Math.ceil(lo/step)*step;t<=hi;t+=step) ticks+='<span style="left:'+pct(t)+'">'+hm.format(new Date(t*1000))+'</span>';
@@ -796,10 +600,6 @@ function drawTimeline(box,payload){
   const b=box.querySelector(".unfold"); if(b) b.onclick=()=>{box._unfolded=true; drawTimeline(box,payload)};
 }
 
-// A share, not a history. The query is the same one the line chart reads —
-// each line a running total — and a pie is what those totals are at the end
-// of the window, one slice per line. So a chart that was a line can become a
-// pie by saying so, and nobody rewrites the SQL.
 function drawPie(box,payload){
   const bad=(payload.series||[]).find(s=>s&&s.error);
   if(bad){box.classList.remove("drawn");box.innerHTML='<div class=err>'+bad.error+'</div>';return}
@@ -815,9 +615,6 @@ function drawPie(box,payload){
   const ctx=c.getContext("2d");
   const cx=size/2, cy=size/2, r=size/2-10, hole=r*0.55;
   const esc=t=>String(t).replace(/[<&]/g,x=>x==="<"?"&lt;":"&amp;");
-  // A slice under the pointer steps out and says what it is; a click on a
-  // slice or on its row takes it out of the whole, so the rest can be read as
-  // shares of what is left. Click again and it is back.
   const off=new Set(); let hot=-1; let arcs=[];
   function draw(){
     const live=parts.filter((_,i)=>!off.has(i));
@@ -873,10 +670,6 @@ function drawPie(box,payload){
   draw();
 }
 
-// A table that reads: numbers on the right, moments in the chosen clock,
-// money with its sign, a verdict in its colour, a limit by its name. And a
-// width that is its own: the panel spans as much of the six-column grid as
-// the table needs, measured, so three narrow tables sit in one row.
 function drawTable(box,payload){
   const s=payload.series[0]||{};
   if(s.error){box.innerHTML='<div class=err>'+s.error+'</div>';return}
@@ -975,13 +768,6 @@ function drawTiles(){
   main.querySelectorAll(".tile").forEach((t,i)=>{t.style.setProperty("--i",Math.min(i,20));t.onclick=()=>go("/ammit/runs/"+t.dataset.run)});
 }
 
-// Panels with nothing in them go to the bottom, together, under a line. Left
-// where they are, they put a gap between every pair of charts and reading the
-// page became scrolling past what is not there.
-// One box for finding a chart, whatever you know about it: a word of the title,
-// of what it is about, the unit it is drawn in, or the name of a line on it. Words that mean the same thing here are the same word —
-// "cost" finds the USD charts and "money" finds them too. Every word typed has
-// to land somewhere; where does not matter.
 const KIN=[
   ["cost","usd","money","spend","spent","price","dollar","bill","стоимость","деньги","цена","бюджет","доллар"],
   ["time","seconds","second","duration","long","idle","silence","latency","minute","timeout","took","время","длительность","секунд","минут","таймаут","простой"],
@@ -1007,8 +793,6 @@ function kin(word){
 function haystack(sec,i){
   const p=panels[i]||{}, box=sec.querySelector(".plot");
   const U=unitOf(p.unit);
-  // Not the query: every one of them says "AS time" and "AS metric", so a
-  // word from the SQL is a word that finds everything.
   return [p.title,p.label,humanize(p.title),p.about,p.unit,U.name,box&&box.dataset.metrics]
     .filter(Boolean).join(" \n ").toLowerCase();
 }
@@ -1045,7 +829,6 @@ function sink(){
 
 async function boot(){
   if(!document.getElementById("tz").options.length) fillZones();
-  // The filter group collapses whole, so the row cannot half-empty and reflow.
   const picking = scope==="runs" && !chosen;
   document.getElementById("filters").style.display=(picking||ALLTIME.includes(scope))?"flex":"none";
   document.getElementById("seek").style.display=picking?"none":"flex";
@@ -1053,7 +836,6 @@ async function boot(){
   if(scope==="window") await windowForNewest();
   if(picking) await fillRuns();
   else if(scope==="runs") await fillRuns();
-  // The strip says which page this is: the tab's word, or the run's name.
   {
     const page=PAGES.find(p=>p.key===scope)||{};
     const r0=runs.find(x=>x.run===chosen);
@@ -1078,14 +860,12 @@ async function boot(){
       '</h2>'+
       (p.about?'<p>'+p.about.replace(/[<&]/g,x=>x==="<"?"&lt;":"&amp;")+'</p>':'')+
       '<div class="plot loading" id=plot-'+i+'></div></section>'};
-  // What the page is opened for goes first, above every group.
   const tops=panels.map((p,i)=>p.top&&!p.hidden&&p.kind!=="row"?i:-1).filter(i=>i>=0);
   main.innerHTML=head+'<div class=how>drag along the time axis or the value axis to zoom that axis, '+
     'diagonally for both; double-click a chart to have it all back</div>'+
     (tops.length?'<div class=grid>'+tops.map(i=>section(i,"var(--bronze)")).join("")+'</div>':'')+
     grouped().map(g=>'<div class="row grp" style="--g:'+g.colour+'">'+g.title+'</div>'+
       (g.blurb?'<p class=blurb style="--g:'+g.colour+'">'+g.blurb+'</p>':'')+
-      // Tables share the width: a three-column table does not need a screen.
       '<div class=cards>'+g.items.map(i=>section(i,g.colour)).join("")+'</div>').join("");
   main.querySelectorAll(".panel").forEach((sec,i)=>sec.style.setProperty("--i",Math.min(i,14)));
   const away=panels.filter(p=>p.kind!=="row"&&p.hidden);
@@ -1139,9 +919,6 @@ document.getElementById("dlgsave").onclick=async e=>{
   err.textContent="";dlg.close();boot();
 };
 
-// Asking again on a timer. One timer, replaced rather than stacked: setting an
-// interval without clearing the last one is how a page ends up making four
-// requests a second and nobody can say why.
 let ticking=0;
 document.querySelectorAll(".tick").forEach(b=>b.onclick=()=>{
   document.querySelectorAll(".tick").forEach(x=>x.classList.toggle("on",x===b));
@@ -1153,8 +930,6 @@ document.querySelectorAll(".span").forEach(b=>b.onclick=()=>{
   document.querySelectorAll(".span").forEach(x=>x.classList.toggle("on",x===b));
   load();
 });
-// The tabs are links: they work with the middle button, they can be copied, and
-// a keyboard reaches them. The handler only spares the page a reload.
 document.querySelectorAll(".tab[data-scope]").forEach(t=>t.onclick=e=>{
   e.preventDefault(); go(t.getAttribute("href"));
 });
@@ -1167,12 +942,6 @@ document.getElementById("clear").onclick=()=>{
   boot();
 };
 addEventListener("resize",()=>{clearTimeout(window._t);window._t=setTimeout(load,250)});
-// The address says where you are: /charts#window, /charts#lifetime, and a run by
-// its id. A view you cannot send anybody is a view you have to describe instead.
-// The address is the state. Nothing else holds it: a click writes the hash, the
-// hash draws the page. Keeping a copy beside it is what made the page fight
-// itself — one wrote, the other read what was there a moment ago, and every
-// switch landed on the view you had just left.
 function go(path){
   if(location.pathname === path){ render(); return; }
   history.pushState(null,"",path);
@@ -1180,12 +949,6 @@ function go(path){
   else render();
 }
 
-// Grouped by what the value axis measures rather than by what the query is
-// about. Time is always along the bottom, so what makes two charts kin is the
-// unit up the side: every dollar chart together, every seconds chart together.
-// Spans on a clock and tables have no value axis and come last.
-// Where the money figure comes from, said once at the top of the money charts
-// rather than guessed at under each of them.
 const HOW_MONEY="Cost as the Claude SDK reports it per session (total_cost_usd), at public API "+
   "prices for input, cache and output tokens, summed per run. On the subscription nobody is "+
   "billed this; it is what the same tokens would cost.";
@@ -1200,8 +963,6 @@ function groupKey(p){
   return GROUPS.some(g=>g[0]===u) ? u : "other";
 }
 function grouped(){
-  // A spec that sections by its rows keeps its order: each row opens a
-  // chapter, and what follows it belongs to it, empty or not.
   if(spec.sections==="rows"){
     const out=[]; let cur=null;
     panels.forEach((p,i)=>{

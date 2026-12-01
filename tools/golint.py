@@ -35,10 +35,6 @@ _PINNED = "2.6.2"
 
 def _counts() -> tuple[dict[str, int] | None, str]:
     """Findings per linter, or None with a reason when the tool is absent."""
-    # The version matters: a baseline taken with one release and checked with
-    # another differs by rules that came and went, and the ratchet then reds on
-    # a change nobody made. This baseline was taken with 2.6.2, which is what
-    # CI installs; a mismatch says so rather than counting it as debt.
     exe = shutil.which("golangci-lint") or os.path.expanduser(
         "~/go/bin/golangci-lint")
     if not os.path.exists(exe):
