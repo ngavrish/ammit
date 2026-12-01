@@ -130,11 +130,6 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	stands := loadStands()
 	mu.Lock()
 	since := float64(time.Now().Add(-24*time.Hour).UnixNano()) / 1e9
-	// A run counts against the stand its run_start says (tags.where), the
-	// default stand when it says none. A host run holds the host's clone, not
-	// the runner's: counted on the runner's stand, the APF-2327 host run on
-	// 2026-10-12 would have held APF-3296's queue the way its stack run had for
-	// two hours the night before.
 	busy := map[string]int{}
 	if runRows, err := db.Query(`SELECT coalesce((SELECT `+whereOf("e.payload")+` FROM events e
 	                 WHERE e.run = r.run AND e.kind = 'run_start' LIMIT 1), '')
@@ -145,7 +140,7 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 				busy[standOfRun(stands, where)]++
 			}
 		}
-		_ = runRows.Err() // a cut-off read is the shorter answer it always was
+		_ = runRows.Err()
 		closeRows(runRows)
 	}
 	// A start that has not reported its run yet holds its stand too: between
@@ -206,8 +201,8 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	// branch_share.py). One run's fan-out spreads over both stands; a start
 	// sent into a stand doing that would wait in its runner, out of sight.
 	branchHeld := map[string]bool{}
-	for _, st := range stands {
-		branchHeld[st.Name] = leaseHeld("branch-" + st.Name)
+	for _, candidate := range stands {
+		branchHeld[candidate.Name] = leaseHeld("branch-" + candidate.Name)
 	}
 	// Nothing starts, on either stand, while a deploy holds the `deploy`
 	// lease. The deploy takes it before it looks for live runs and keeps it
@@ -221,9 +216,9 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	releaseEndedStandLeases()
 	mu.Unlock()
 	free := map[string]bool{}
-	for _, st := range stands {
-		free[st.Name] = float64(busy[st.Name]) < st.Slots && deployOK && !deployLease &&
-			!held[st.Name] && !branchHeld[st.Name]
+	for _, candidate := range stands {
+		free[candidate.Name] = float64(busy[candidate.Name]) < candidate.Slots && deployOK && !deployLease &&
+			!held[candidate.Name] && !branchHeld[candidate.Name]
 	}
 	var id int64
 	var name, payload, stand string
@@ -232,10 +227,9 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 			sayHeldForFix(queued.id, queued.name, why)
 			continue
 		}
-		// The stand the row names, else the first free one in priority order.
-		for _, st := range stands {
-			if want := standOfPayload(stands, queued.payload); (want == "" || want == st.Name) && free[st.Name] {
-				stand = st.Name
+		for _, candidate := range stands {
+			if want := standOfPayload(stands, queued.payload); (want == "" || want == candidate.Name) && free[candidate.Name] {
+				stand = candidate.Name
 				break
 			}
 		}
@@ -271,7 +265,6 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	for field, fieldValue := range conf["context"] {
 		ctx[field] = fieldValue
 	}
-	// A run starts on its stand's orchestrator.
 	ctx["starter"] = chosen.Starter
 	// The row is running before the run is started, not after. run_start ties
 	// the oldest running, unlinked row of the ticket to the run it became, and
@@ -329,9 +322,6 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	}
 }
 
-// standOfPayload is the stand a queued start asks for, by its "place" (a
-// stand's name) or by the `where` a stand sends; "" for whichever is free.
-// ("stand" in the same payload is the run's addresses on its stand, not this.)
 func standOfPayload(stands []Stand, payload string) string {
 	var p map[string]any
 	if json.Unmarshal([]byte(payload), &p) != nil {
@@ -341,9 +331,9 @@ func standOfPayload(stands []Stand, payload string) string {
 		return place
 	}
 	if where, _ := p["where"].(string); where != "" {
-		for _, st := range stands {
-			if st.Where == where {
-				return st.Name
+		for _, candidate := range stands {
+			if candidate.Where == where {
+				return candidate.Name
 			}
 		}
 	}
@@ -351,9 +341,9 @@ func standOfPayload(stands []Stand, payload string) string {
 }
 
 func standByName(stands []Stand, name string) Stand {
-	for _, st := range stands {
-		if st.Name == name {
-			return st
+	for _, candidate := range stands {
+		if candidate.Name == name {
+			return candidate
 		}
 	}
 	return Stand{}
@@ -361,8 +351,6 @@ func standByName(stands []Stand, name string) Stand {
 
 // placed is the payload as it is sent: on the stand chosen for it, and marked
 // as coming from this queue, so the orchestrator starts it instead of queueing
-// it again. A stand that sends a `where` has it set (a run on the host runs
-// there).
 func placed(payload string, stand Stand) string {
 	var p map[string]any
 	if json.Unmarshal([]byte(payload), &p) != nil || p == nil {
