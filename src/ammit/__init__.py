@@ -58,9 +58,6 @@ _OPENER = urllib.request.build_opener()
 
 
 class HttpRequest(urllib.request.Request):
-    """A request whose URL is http or https. Anything else, file: and ftp: among
-    them, is refused before it is built."""
-
     def __init__(self, url: str, payload: bytes | None = None,
                  headers: Mapping[str, str] | None = None, method: str | None = None) -> None:
         scheme = urllib.parse.urlsplit(url).scheme
@@ -70,7 +67,6 @@ class HttpRequest(urllib.request.Request):
 
 
 def fetch(request: HttpRequest, timeout: float) -> bytes:
-    """The body the server answered with."""
     with _OPENER.open(request, timeout=timeout) as response:
         answer: bytes = response.read()
     return answer

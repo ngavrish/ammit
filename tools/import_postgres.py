@@ -26,8 +26,6 @@ SEP = "\x1f"
 
 
 def psql(dsn: str, query: str, **variables: str) -> list[list[str]]:
-    """Rows of one query. Values go in as psql variables (`:name` in the query),
-    never spliced into the text."""
     assignments = [argument for variable, assigned in variables.items() for argument in ("-v", f"{variable}={assigned}")]
     psql_proc = subprocess.run(["psql", dsn, "-tAF", SEP, *assignments],
                                input=query + ";\n", capture_output=True, text=True,

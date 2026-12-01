@@ -33,7 +33,6 @@ ALWAYS = {"kind", "at", "run"}
 
 
 def group_of(pattern: str, source_text: str) -> str:
-    """The first group of the pattern's match; a record.go without it is a different file."""
     matched = re.search(pattern, source_text, re.DOTALL)
     if matched is None:
         raise ValueError(f"server/record.go has no match for {pattern}")
