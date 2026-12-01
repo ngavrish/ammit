@@ -71,9 +71,9 @@ func store(e event) {
 	// to the queue's idea of what is running. The row is what makes a run real
 	// here, so any event may create it and run_start merely fills in the name.
 	if run := e.s("run"); run != "" && e.s("kind") != "run_start" {
-		db.Exec(`INSERT INTO runs (run, name, started) VALUES (?,?,?)
+		logExec(db.Exec(`INSERT INTO runs (run, name, started) VALUES (?,?,?)
 		         ON CONFLICT DO NOTHING`,
-			run, run, eventAt)
+			run, run, eventAt))
 	}
 
 	switch e.s("kind") {
@@ -90,10 +90,10 @@ func store(e event) {
 		// The oldest running row for this ticket that has not been tied to
 		// anything: a queue is a line, and the one at the front is the one that
 		// just started.
-		db.Exec(`UPDATE queue SET run = ? WHERE id = (
+		logExec(db.Exec(`UPDATE queue SET run = ? WHERE id = (
 		           SELECT id FROM queue WHERE name = ? AND state = 'running'
 		             AND coalesce(run,'') = '' ORDER BY id LIMIT 1)`,
-			e.s("run"), e.s("name"))
+			e.s("run"), e.s("name")))
 		// The resume that row was queued under has done its job: the ticket
 		// is a live run now, which every reader sees (ticket_actions).
 		closeResumesStarted(e.s("run"), eventAt)
@@ -122,12 +122,12 @@ func store(e event) {
 				}
 			}
 			_ = openRows.Err() // a cut-off read stops fewer runs, never the wrong one
-			openRows.Close()
+			closeRows(openRows)
 		}
-		db.Exec(`UPDATE runs SET finished=?, verdict='BLOCKED',
+		logExec(db.Exec(`UPDATE runs SET finished=?, verdict='BLOCKED',
 		         summary='superseded: a newer run of this ticket started'
 		         WHERE name=? AND run<>? AND finished IS NULL`,
-			eventAt, e.s("name"), e.s("run"))
+			eventAt, e.s("name"), e.s("run")))
 		if len(superseded) > 0 {
 			go stopSuperseded(e.s("name"), superseded)
 		}
@@ -138,21 +138,21 @@ func store(e event) {
 		// off the caller's thread, which makes the order a race nobody
 		// controls, and the fixture in this repository lost it about half the
 		// time - the same run reported $0.50 and $0.40 on two identical builds.
-		db.Exec(`INSERT INTO runs (run, name, started) VALUES (?,?,?)
+		logExec(db.Exec(`INSERT INTO runs (run, name, started) VALUES (?,?,?)
 		         ON CONFLICT(run) DO UPDATE SET name=excluded.name,
 		                                        started=excluded.started`,
-			e.s("run"), e.s("name"), eventAt)
+			e.s("run"), e.s("name"), eventAt))
 	case "flow":
 		phases, _ := json.Marshal(e["phases"])
-		db.Exec(`INSERT INTO flows (run, at, mode, phases)
+		logExec(db.Exec(`INSERT INTO flows (run, at, mode, phases)
 		         VALUES (?,?,?,?)
 		         ON CONFLICT (run) DO UPDATE SET at=excluded.at, mode=excluded.mode,
 		                                        phases=excluded.phases`,
-			e.s("run"), eventAt, e.s("mode"), string(phases))
+			e.s("run"), eventAt, e.s("mode"), string(phases)))
 	case "run_end":
-		db.Exec(`UPDATE runs SET finished=?, verdict=?, summary=? WHERE run=?`,
-			eventAt, e.s("verdict"), e.s("summary"), e.s("run"))
-		db.Exec(`UPDATE queue SET state='done', finished=? WHERE run=?`, eventAt, e.s("run"))
+		logExec(db.Exec(`UPDATE runs SET finished=?, verdict=?, summary=? WHERE run=?`,
+			eventAt, e.s("verdict"), e.s("summary"), e.s("run")))
+		logExec(db.Exec(`UPDATE queue SET state='done', finished=? WHERE run=?`, eventAt, e.s("run")))
 		closeStopsOf(e.s("run"), eventAt)
 		// A run that ended having done nothing.
 		//
@@ -181,13 +181,13 @@ func store(e event) {
 		// pipeline knows what it found, and this service knows how many times it
 		// has been told.
 		var round int
-		db.QueryRow(`SELECT count(*) FROM gates WHERE run=? AND phase=? AND
+		settleScan(db.QueryRow(`SELECT count(*) FROM gates WHERE run=? AND phase=? AND
 		             coalesce(branch,'')=?`, e.s("run"), e.s("phase"),
-			e.s("branch")).Scan(&round)
-		db.Exec(`INSERT INTO gates (at, run, phase, branch, verdict, findings,
+			e.s("branch")).Scan(&round))
+		logExec(db.Exec(`INSERT INTO gates (at, run, phase, branch, verdict, findings,
 		         round, seconds) VALUES (?,?,?,?,?,?,?,?)`,
 			eventAt, e.s("run"), e.s("phase"), e.s("branch"), e.s("verdict"),
-			int(e.f("findings")), round+1, e.f("seconds"))
+			int(e.f("findings")), round+1, e.f("seconds")))
 	case "call":
 		// The counts are worked out here rather than trusted from the caller:
 		// the client knows what it just did, this service knows how often it has
@@ -195,11 +195,11 @@ func store(e event) {
 		input, _ := e["input"].(map[string]any)
 		kind, target, signature := classify(e.s("tool"), input)
 		var repeat, onTarget int
-		db.QueryRow(`SELECT count(*) FROM calls WHERE run=? AND signature=?`,
-			e.s("run"), signature).Scan(&repeat)
+		settleScan(db.QueryRow(`SELECT count(*) FROM calls WHERE run=? AND signature=?`,
+			e.s("run"), signature).Scan(&repeat))
 		if target != "" {
-			db.QueryRow(`SELECT count(*) FROM calls WHERE run=? AND target=?`,
-				e.s("run"), target).Scan(&onTarget)
+			settleScan(db.QueryRow(`SELECT count(*) FROM calls WHERE run=? AND target=?`,
+				e.s("run"), target).Scan(&onTarget))
 		}
 		ok := 1
 		if passed, isBool := e["ok"].(bool); isBool && !passed {
@@ -212,19 +212,19 @@ func store(e event) {
 				adhoc = 1
 			}
 		}
-		db.Exec(`INSERT INTO calls (at, run, phase, branch, agent, session, tool,
+		logExec(db.Exec(`INSERT INTO calls (at, run, phase, branch, agent, session, tool,
 		         kind, target, signature, repeat, on_target, seconds, ok, why, request,
 		         adhoc)
 		         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			eventAt, e.s("run"), e.s("phase"), e.s("branch"), e.s("agent"),
 			e.s("session"), e.s("tool"), kind, target, signature,
 			repeat+1, onTarget+1, e.f("seconds"), ok, e.s("why"), e.s("request"),
-			adhoc)
+			adhoc))
 	case "spend":
-		db.Exec(`UPDATE runs SET usd = coalesce(usd,0) + ? WHERE run=?`,
-			e.f("usd"), e.s("run"))
+		logExec(db.Exec(`UPDATE runs SET usd = coalesce(usd,0) + ? WHERE run=?`,
+			e.f("usd"), e.s("run")))
 	case "turn":
-		db.Exec(`UPDATE runs SET turns = coalesce(turns,0) + 1 WHERE run=?`, e.s("run"))
+		logExec(db.Exec(`UPDATE runs SET turns = coalesce(turns,0) + 1 WHERE run=?`, e.s("run")))
 	}
 }
 

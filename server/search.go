@@ -259,7 +259,7 @@ func backfillEvents(fromTheStart bool) int {
 			}
 		}
 		_ = eventRows.Err() // a cut-off read is the shorter answer it always was
-		eventRows.Close()
+		closeRows(eventRows)
 		if len(page) == 0 {
 			return indexed
 		}
@@ -466,7 +466,7 @@ func serveSearch(mux *http.ServeMux) {
 				hits = append(hits, h)
 			}
 			_ = matched.Err() // a cut-off read is the shorter answer it always was
-			matched.Close()
+			closeRows(matched)
 		}
 		mu.Unlock()
 		if err != nil {

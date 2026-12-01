@@ -99,7 +99,7 @@ var chartsLocalPath = filepath.Join(
 
 func localOf() localSpec {
 	var l localSpec
-	if localJSON, err := os.ReadFile(chartsLocalPath); err == nil {
+	if localJSON, err := os.ReadFile(filepath.Clean(chartsLocalPath)); err == nil {
 		_ = json.Unmarshal(localJSON, &l)
 	}
 	if l.Hidden == nil {
@@ -250,7 +250,7 @@ func scope(sql, run string) string {
 		ids = []string{"''"}
 	}
 	idList := strings.Join(ids, ",")
-	var parts []string
+	parts := make([]string, 0, len(runScoped))
 	for _, table := range runScoped {
 		where := fmt.Sprintf("run IN (%s)", idList)
 		if table == "events" {
@@ -280,8 +280,8 @@ const _QUERY_DEADLINE = 60 * time.Second
 // rows runs one query and returns its columns and rows, whatever shape it has.
 // Reporting the error as data rather than as a status: a panel that cannot run
 // says so in its own box, and the other forty-two still draw.
-func rows(query string) map[string]any {
-	ctx, cancel := context.WithTimeout(context.Background(), _QUERY_DEADLINE)
+func rows(parent context.Context, query string) map[string]any {
+	ctx, cancel := context.WithTimeout(parent, _QUERY_DEADLINE)
 	defer cancel()
 	// Not under mu: mu serialises the writer, and this is the read-only
 	// pool, which runs beside it. Holding mu here stalled every POST /events
@@ -315,12 +315,12 @@ func serveCharts(mux *http.ServeMux) {
 	mux.HandleFunc("GET /charts/panels", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		spec, _ := specFor(r)
-		json.NewEncoder(w).Encode(spec)
+		logEncode(json.NewEncoder(w).Encode(spec))
 	})
 
 	mux.HandleFunc("GET /charts/local", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(localOf())
+		logEncode(json.NewEncoder(w).Encode(localOf()))
 	})
 
 	mux.HandleFunc("POST /charts/local", func(w http.ResponseWriter, r *http.Request) {
@@ -349,7 +349,7 @@ func serveCharts(mux *http.ServeMux) {
 			}
 		}
 		layout, _ := json.MarshalIndent(l, "", " ")
-		if err := os.WriteFile(chartsLocalPath, append(layout, '\n'), 0o644); err != nil {
+		if err := os.WriteFile(chartsLocalPath, append(layout, '\n'), 0o600); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -370,12 +370,12 @@ func serveCharts(mux *http.ServeMux) {
 		var series []any
 		run := r.URL.Query().Get("run")
 		for _, query := range spec.Panels[idx].Queries {
-			series = append(series, rows(scope(fill(query, from, until), run)))
+			series = append(series, rows(r.Context(), scope(fill(query, from, until), run)))
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
+		logEncode(json.NewEncoder(w).Encode(map[string]any{
 			"panel": spec.Panels[idx], "from": from, "to": until, "series": series,
-		})
+		}))
 	})
 
 	// The runs, newest first. Every filter optional and every one absent by
@@ -439,11 +439,11 @@ func serveCharts(mux *http.ServeMux) {
 				}
 			}
 			_ = runRows.Err() // a cut-off read is the shorter answer it always was
-			runRows.Close()
+			closeRows(runRows)
 		}
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(runs)
+		logEncode(json.NewEncoder(w).Encode(runs))
 	})
 
 	// Every view is a path. /ammit/runs, /ammit/runs/<id>, /ammit/window,
@@ -461,7 +461,7 @@ func serveCharts(mux *http.ServeMux) {
 			}
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, chartsPageHTML(active))
+		logWrite(fmt.Fprint(w, chartsPageHTML(active)))
 	}
 	for _, chartPage := range pages {
 		mux.HandleFunc("GET "+chartPage.Path, page)

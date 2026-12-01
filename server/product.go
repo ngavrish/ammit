@@ -78,7 +78,7 @@ func etagOf(body []byte) string {
 // skip asking.
 func serveProduct(mux *http.ServeMux, path string) {
 	read := func(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-		stored, err := os.ReadFile(path)
+		stored, err := os.ReadFile(filepath.Clean(path))
 		if err != nil {
 			http.Error(w, "ammit holds no product: "+err.Error(), http.StatusServiceUnavailable)
 			return nil, false

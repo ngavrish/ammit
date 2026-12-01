@@ -76,7 +76,7 @@ func openRuns() []openRun {
 	if err != nil {
 		return nil
 	}
-	defer runRows.Close()
+	defer func() { logClose(runRows.Close()) }()
 	var out []openRun
 	for runRows.Next() {
 		var r openRun
@@ -99,8 +99,8 @@ func lastBranch(run string) string {
 	mu.Lock()
 	defer mu.Unlock()
 	var branch string
-	db.QueryRow(`SELECT coalesce(branch,'') FROM events WHERE run=? AND coalesce(branch,'') <> ''
-	             ORDER BY id DESC LIMIT 1`, run).Scan(&branch)
+	settleScan(db.QueryRow(`SELECT coalesce(branch,'') FROM events WHERE run=? AND coalesce(branch,'') <> ''
+	             ORDER BY id DESC LIMIT 1`, run).Scan(&branch))
 	return branch
 }
 
@@ -116,10 +116,10 @@ func runMode(run string) string {
 	mu.Lock()
 	defer mu.Unlock()
 	var mode string
-	db.QueryRow(`SELECT coalesce((payload->'tags'->>'mode'),'') FROM events
+	settleScan(db.QueryRow(`SELECT coalesce((payload->'tags'->>'mode'),'') FROM events
 	             WHERE run=? AND kind IN ('run_start','note')
 	               AND coalesce((payload->'tags'->>'mode'),'') <> ''
-	             ORDER BY id ASC LIMIT 1`, run).Scan(&mode)
+	             ORDER BY id ASC LIMIT 1`, run).Scan(&mode))
 	return mode
 }
 
@@ -165,9 +165,9 @@ func spanFacts(run, request string) (string, string, float64) {
 	defer mu.Unlock()
 	var at float64
 	var agent, branch string
-	db.QueryRow(`SELECT at, coalesce(agent,''), coalesce(branch,'')
+	settleScan(db.QueryRow(`SELECT at, coalesce(agent,''), coalesce(branch,'')
 	             FROM events WHERE run=? AND kind='request_start' AND session=?
-	             ORDER BY id DESC LIMIT 1`, run, request).Scan(&at, &agent, &branch)
+	             ORDER BY id DESC LIMIT 1`, run, request).Scan(&at, &agent, &branch))
 	return agent, branch, at
 }
 
@@ -181,9 +181,9 @@ func spanIsOrphaned(run, request string) bool {
 	mu.Lock()
 	defer mu.Unlock()
 	var ended int
-	db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND kind='session_end'
+	settleScan(db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND kind='session_end'
 	             AND coalesce(agent,'')=? AND coalesce(branch,'')=? AND at>=?`,
-		run, agent, branch, startedAt).Scan(&ended)
+		run, agent, branch, startedAt).Scan(&ended))
 	return ended > 0
 }
 
@@ -195,9 +195,9 @@ func itemFacts(run, item string) (string, string) {
 	var kind, agent string
 	// itemkind, not kind: `kind` on an event is already the event's own name, so
 	// what sort of unit this is has to travel under a name of its own.
-	db.QueryRow(`SELECT coalesce((payload->>'itemkind'),''), coalesce(agent,'')
+	settleScan(db.QueryRow(`SELECT coalesce((payload->>'itemkind'),''), coalesce(agent,'')
 	             FROM events WHERE run=? AND kind='item_start' AND session=?
-	             ORDER BY id DESC LIMIT 1`, run, item).Scan(&kind, &agent)
+	             ORDER BY id DESC LIMIT 1`, run, item).Scan(&kind, &agent))
 	return kind, agent
 }
 
@@ -211,9 +211,9 @@ func itemBudget(run, item string) float64 {
 	mu.Lock()
 	defer mu.Unlock()
 	var budget float64
-	db.QueryRow(`SELECT coalesce(jnum(payload->'budget'), 0)
+	settleScan(db.QueryRow(`SELECT coalesce(jnum(payload->'budget'), 0)
 	             FROM events WHERE run=? AND kind='item_start' AND session=?
-	             ORDER BY id DESC LIMIT 1`, run, item).Scan(&budget)
+	             ORDER BY id DESC LIMIT 1`, run, item).Scan(&budget))
 	return budget
 }
 
@@ -247,7 +247,7 @@ func turnsPerSession(run string) map[string]float64 {
 	if err != nil {
 		return nil
 	}
-	defer turnRows.Close()
+	defer func() { logClose(turnRows.Close()) }()
 	turns := map[string]float64{}
 	for turnRows.Next() {
 		var who string
@@ -312,7 +312,7 @@ func spinningSessions(run string, window, minRequests float64) map[string]float6
 	if err != nil {
 		return nil
 	}
-	defer sessionRows.Close()
+	defer func() { logClose(sessionRows.Close()) }()
 	spinning := map[string]float64{}
 	for sessionRows.Next() {
 		var session string
@@ -336,11 +336,11 @@ func heaviestTurn(run string) (float64, string, string) {
 	since := float64(time.Now().Add(-15*time.Minute).UnixNano()) / 1e9
 	var size float64
 	var who, phase string
-	db.QueryRow(`SELECT coalesce(jnum(payload->'context'), 0),
+	settleScan(db.QueryRow(`SELECT coalesce(jnum(payload->'context'), 0),
 	                    coalesce(agent,'?'), coalesce(phase,'')
 	             FROM events WHERE run=? AND kind='turn' AND at>=?
 	             ORDER BY coalesce(jnum(payload->'context'), 0) DESC
-	             LIMIT 1`, run, since).Scan(&size, &who, &phase)
+	             LIMIT 1`, run, since).Scan(&size, &who, &phase))
 	return size, who, phase
 }
 
@@ -504,7 +504,7 @@ func openPhases(run string) map[string]float64 {
 	if err != nil {
 		return nil
 	}
-	defer phaseRows.Close()
+	defer func() { logClose(phaseRows.Close()) }()
 	now := float64(time.Now().UnixNano()) / 1e9
 	live := map[string]float64{}
 	for phaseRows.Next() {
@@ -589,7 +589,7 @@ func openSpans(run, startKind, endKind, column string) map[string]float64 {
 	if err != nil {
 		return nil
 	}
-	defer spanRows.Close()
+	defer func() { logClose(spanRows.Close()) }()
 	now := float64(time.Now().UnixNano()) / 1e9
 	live := map[string]float64{}
 	for spanRows.Next() {
@@ -622,7 +622,7 @@ func retryWaits(run string, window float64) map[string]float64 {
 	if err != nil {
 		return nil
 	}
-	defer retryRows.Close()
+	defer func() { logClose(retryRows.Close()) }()
 	waits := map[string]float64{}
 	for retryRows.Next() {
 		var session string
@@ -688,7 +688,7 @@ func shortPhases(run string, floor float64) map[string]float64 {
 	if err != nil {
 		return nil
 	}
-	defer phaseRows.Close()
+	defer func() { logClose(phaseRows.Close()) }()
 	shortest := map[string]float64{}
 	for phaseRows.Next() {
 		var phase string
@@ -739,9 +739,9 @@ func chainStart(run string, started float64) (string, float64) {
 		}
 		var src string
 		mu.Lock()
-		db.QueryRow(`SELECT coalesce((payload->'tags'->'resolved'->>'source_run'),'')
+		settleScan(db.QueryRow(`SELECT coalesce((payload->'tags'->'resolved'->>'source_run'),'')
 		             FROM events WHERE run=? AND kind='run_start' ORDER BY id ASC LIMIT 1`,
-			root).Scan(&src)
+			root).Scan(&src))
 		if src == "" || src == root {
 			mu.Unlock()
 			return root, started
@@ -787,9 +787,9 @@ func chainSpent(run string, started float64) (string, float64) {
 		}
 		var src string
 		mu.Lock()
-		db.QueryRow(`SELECT coalesce((payload->'tags'->'resolved'->>'source_run'),'')
+		settleScan(db.QueryRow(`SELECT coalesce((payload->'tags'->'resolved'->>'source_run'),'')
 		             FROM events WHERE run=? AND kind='run_start' ORDER BY id ASC LIMIT 1`,
-			root).Scan(&src)
+			root).Scan(&src))
 		if src == "" || src == root {
 			mu.Unlock()
 			return root, spent
@@ -815,7 +815,7 @@ func chainSpent(run string, started float64) (string, float64) {
 func freshBudget(run string) bool {
 	var payload string
 	mu.Lock()
-	db.QueryRow(`SELECT coalesce(payload,'') FROM queue WHERE run=? ORDER BY id DESC LIMIT 1`, run).Scan(&payload)
+	settleScan(db.QueryRow(`SELECT coalesce(payload,'') FROM queue WHERE run=? ORDER BY id DESC LIMIT 1`, run).Scan(&payload))
 	mu.Unlock()
 	var p map[string]any
 	if json.Unmarshal([]byte(payload), &p) != nil {

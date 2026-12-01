@@ -39,15 +39,15 @@ func sweepQueue(conf Config) {
 	defer mu.Unlock()
 	now := float64(time.Now().UnixNano()) / 1e9
 	// Tied to a run that is over.
-	db.Exec(`UPDATE queue SET state='done', finished=?
+	logExec(db.Exec(`UPDATE queue SET state='done', finished=?
 	         WHERE state='running' AND coalesce(run,'') <> ''
-	           AND run IN (SELECT run FROM runs WHERE finished IS NOT NULL)`, now)
+	           AND run IN (SELECT run FROM runs WHERE finished IS NOT NULL)`, now))
 	// Never tied to anything, and older than a run is allowed to take. Whatever
 	// it was, it is not running now.
 	if limit, ok := conf.num("timeouts", "run"); ok && limit > 0 {
-		db.Exec(`UPDATE queue SET state='done', finished=?
+		logExec(db.Exec(`UPDATE queue SET state='done', finished=?
 		         WHERE state='running' AND coalesce(run,'') = ''
-		           AND coalesce(started, requested) < ?`, now, now-limit)
+		           AND coalesce(started, requested) < ?`, now, now-limit))
 	}
 }
 
@@ -73,7 +73,7 @@ func sweepAbandoned(conf Config) {
 			}
 		}
 		_ = lastHeard.Err() // a cut-off read is the shorter answer it always was
-		lastHeard.Close()
+		closeRows(lastHeard)
 	}
 	mu.Unlock()
 	// Only the silence measured AWAKE counts, as in weigh and sweepCrashed.
@@ -139,14 +139,14 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	// host run on 2026-10-12 would have held APF-3296's queue the way its
 	// stack run had for two hours the night before.
 	var docker, onHost int
-	db.QueryRow(`SELECT count(*) FROM runs r WHERE r.finished IS NULL AND r.started > ?
+	settleScan(db.QueryRow(`SELECT count(*) FROM runs r WHERE r.finished IS NULL AND r.started > ?
 	               AND NOT EXISTS (SELECT 1 FROM events e WHERE e.run = r.run
 	                 AND e.kind = 'run_start'
-	                 AND `+whereOf("e.payload")+` = 'local')`, since).Scan(&docker)
-	db.QueryRow(`SELECT count(*) FROM runs r WHERE r.finished IS NULL AND r.started > ?
+	                 AND `+whereOf("e.payload")+` = 'local')`, since).Scan(&docker))
+	settleScan(db.QueryRow(`SELECT count(*) FROM runs r WHERE r.finished IS NULL AND r.started > ?
 	               AND EXISTS (SELECT 1 FROM events e WHERE e.run = r.run
 	                 AND e.kind = 'run_start'
-	                 AND `+whereOf("e.payload")+` = 'local')`, since).Scan(&onHost)
+	                 AND `+whereOf("e.payload")+` = 'local')`, since).Scan(&onHost))
 	// A start that has not reported its run yet holds its stand too: between
 	// the start and its run_start the stand looks free for a tick, and a
 	// second item sent into it then waits in its runner for the clone.
@@ -161,7 +161,7 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 			}
 		}
 		_ = standRows.Err() // a cut-off read is the shorter answer it always was
-		standRows.Close()
+		closeRows(standRows)
 	}
 	docker += starting["docker"] + starting[""]
 	onHost += starting["local"]
@@ -179,7 +179,7 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 			}
 		}
 		_ = waitingRows.Err() // a cut-off read is the shorter answer it always was
-		waitingRows.Close()
+		closeRows(waitingRows)
 	}
 	// A resume of a ticket whose fix is not on the stand yet waits for it. A
 	// person's resume taken as a fix cycle's resume (personResume) is the
@@ -259,10 +259,10 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	if strings.Contains(payload, `"rerun":"resume"`) {
 		var done int
 		mu.Lock()
-		db.QueryRow(`SELECT count(*) FROM runs WHERE name=? AND verdict IN ('PASS','FAIL')
-		             AND finished > (SELECT requested FROM queue WHERE id=?)`, name, id).Scan(&done)
+		settleScan(db.QueryRow(`SELECT count(*) FROM runs WHERE name=? AND verdict IN ('PASS','FAIL')
+		             AND finished > (SELECT requested FROM queue WHERE id=?)`, name, id).Scan(&done))
 		if done > 0 {
-			db.Exec(`UPDATE queue SET state='done', finished=? WHERE id=?`, nowWall(), id)
+			logExec(db.Exec(`UPDATE queue SET state='done', finished=? WHERE id=?`, nowWall(), id))
 			mu.Unlock()
 			log.Printf("ammit: queue row %d (%s) withdrawn: the ticket ended PASS/FAIL after it was queued", id, name)
 			return
@@ -288,8 +288,8 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	// its row stayed running with no run, and the watchdog failed the cycle as
 	// "the fix run was started and no run came of it".
 	mu.Lock()
-	db.Exec(`UPDATE queue SET state='running', started=?, payload=? WHERE id=?`,
-		float64(time.Now().UnixNano())/1e9, payload, id)
+	logExec(db.Exec(`UPDATE queue SET state='running', started=?, payload=? WHERE id=?`,
+		float64(time.Now().UnixNano())/1e9, payload, id))
 	mu.Unlock()
 	busy := docker
 	if stand == "local" {
@@ -318,7 +318,7 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	if !strings.Contains(outcome, `"run_id"`) &&
 		(strings.Contains(outcome, "try again") || strings.Contains(outcome, "already running")) {
 		mu.Lock()
-		db.Exec(`UPDATE queue SET state='waiting', started=NULL, payload=? WHERE id=? AND coalesce(run,'') = ''`, asked, id)
+		logExec(db.Exec(`UPDATE queue SET state='waiting', started=NULL, payload=? WHERE id=? AND coalesce(run,'') = ''`, asked, id))
 		mu.Unlock()
 		log.Printf("ammit: queue row %d (%s) held off on %s, waits again: %s", id, name, stand, outcome)
 		held[stand] = true
@@ -327,13 +327,13 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	}
 	if !strings.Contains(outcome, `"run_id"`) {
 		mu.Lock()
-		db.Exec(`UPDATE queue SET state='done', finished=? WHERE id=? AND coalesce(run,'') = ''`,
-			nowWall(), id)
+		logExec(db.Exec(`UPDATE queue SET state='done', finished=? WHERE id=? AND coalesce(run,'') = ''`,
+			nowWall(), id))
 		// The refusal's own words go on the action the row was queued under:
 		// the sweep's "refused, withdrawn or answered" said nothing of why.
-		db.Exec(`UPDATE ticket_actions SET state='failed', closed=?,
+		logExec(db.Exec(`UPDATE ticket_actions SET state='failed', closed=?,
 		           why='queue row ' || ?::text || ' refused on ' || ?::text || ': ' || left(?::text, 400)
-		         WHERE queue_id=? AND state='open'`, nowWall(), id, stand, outcome, id)
+		         WHERE queue_id=? AND state='open'`, nowWall(), id, stand, outcome, id))
 		mu.Unlock()
 		log.Printf("ammit: queue row %d (%s) refused on %s, closed: %s", id, name, stand, outcome)
 	}
@@ -398,16 +398,16 @@ func releaseEndedStandLeases() {
 		}
 	}
 	_ = leaseRows.Err() // a cut-off read is the shorter answer it always was
-	leaseRows.Close()
+	closeRows(leaseRows)
 	for _, lease := range held {
 		ticket := strings.Fields(lease.holder)
 		if len(ticket) == 0 {
 			continue
 		}
 		var live int
-		db.QueryRow(`SELECT count(*) FROM runs WHERE name=? AND finished IS NULL`, ticket[0]).Scan(&live)
+		settleScan(db.QueryRow(`SELECT count(*) FROM runs WHERE name=? AND finished IS NULL`, ticket[0]).Scan(&live))
 		if live == 0 {
-			db.Exec(`DELETE FROM leases WHERE name=? AND holder=?`, lease.name, lease.holder)
+			logExec(db.Exec(`DELETE FROM leases WHERE name=? AND holder=?`, lease.name, lease.holder))
 			log.Printf("ammit: %s released - %s has no live run", lease.name, ticket[0])
 		}
 	}
@@ -415,8 +415,8 @@ func releaseEndedStandLeases() {
 
 func leaseHeld(name string) bool {
 	var n int
-	db.QueryRow(`SELECT count(*) FROM leases WHERE name=? AND expires > ?`,
-		name, float64(time.Now().UnixNano())/1e9).Scan(&n)
+	settleScan(db.QueryRow(`SELECT count(*) FROM leases WHERE name=? AND expires > ?`,
+		name, float64(time.Now().UnixNano())/1e9).Scan(&n))
 	return n > 0
 }
 

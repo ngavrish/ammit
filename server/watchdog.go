@@ -239,12 +239,12 @@ func readRunFacts(run string) (*runFacts, error) {
 	facts.started, facts.finished, facts.open = started.Float64, finished.Float64, !finished.Valid
 	facts.newer = laterStarts(facts.name, run, facts.started)
 	var starts int
-	db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND kind='run_start'`, run).Scan(&starts)
+	settleScan(db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND kind='run_start'`, run).Scan(&starts))
 	facts.runStart = starts > 0
-	db.QueryRow(`SELECT coalesce((payload->'tags'->>'mode'),'') FROM events
+	settleScan(db.QueryRow(`SELECT coalesce((payload->'tags'->>'mode'),'') FROM events
 	             WHERE run=? AND kind IN ('run_start','note')
 	               AND coalesce((payload->'tags'->>'mode'),'') <> ''
-	             ORDER BY id LIMIT 1`, run).Scan(&facts.mode)
+	             ORDER BY id LIMIT 1`, run).Scan(&facts.mode))
 	var flowMode, phases string
 	if db.QueryRow(`SELECT coalesce(mode,''), coalesce(phases,'') FROM flows WHERE run=?`,
 		run).Scan(&flowMode, &phases) == nil {
@@ -258,9 +258,9 @@ func readRunFacts(run string) (*runFacts, error) {
 	                WHERE run=? AND kind='replay' ORDER BY id DESC LIMIT 1`, run).Scan(&from) == nil {
 		facts.replayKnown, facts.replayFrom = true, from.String
 	}
-	db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND kind='heartbeat'`, run).Scan(&facts.heartbeats)
+	settleScan(db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND kind='heartbeat'`, run).Scan(&facts.heartbeats))
 	var ends int
-	db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND kind='run_end'`, run).Scan(&ends)
+	settleScan(db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND kind='run_end'`, run).Scan(&ends))
 	facts.runEnd = ends > 0
 	eventRows, err := db.Query(`SELECT coalesce(phase,''), coalesce(branch,''), kind,
 	                         coalesce((payload->>'verdict'),''),
@@ -294,7 +294,7 @@ func readRunFacts(run string) (*runFacts, error) {
 			}
 		}
 		_ = eventRows.Err() // a cut-off read is the shorter answer it always was
-		eventRows.Close()
+		closeRows(eventRows)
 	}
 	facts.judgements = judgementsOf(run)
 	return facts, nil
@@ -307,7 +307,7 @@ func laterStarts(name, run string, after float64) []float64 {
 	if err != nil {
 		return nil
 	}
-	defer startRows.Close()
+	defer func() { logClose(startRows.Close()) }()
 	var out []float64
 	for startRows.Next() {
 		var at float64
@@ -327,7 +327,7 @@ func judgementsOf(run string) []judgementFact {
 	if err != nil {
 		return nil
 	}
-	defer judgementRows.Close()
+	defer func() { logClose(judgementRows.Close()) }()
 	var out []judgementFact
 	for judgementRows.Next() {
 		var j judgementFact
@@ -740,17 +740,17 @@ func causeOf(f *runFacts, conf Config, d *dropFact) string {
 // Measured awake, like every age here.
 func waitingOn(run string, conf Config) (quiet, limit float64, rule, phase string, waiting bool) {
 	mu.Lock()
-	db.QueryRow(`SELECT coalesce(phase,'') FROM events
+	settleScan(db.QueryRow(`SELECT coalesce(phase,'') FROM events
 	             WHERE run=? AND kind='phase_start' AND coalesce(phase,'') <> ''
 	               AND coalesce(phase,'') || '@' || coalesce(branch,'') NOT IN (
 	                   SELECT coalesce(phase,'') || '@' || coalesce(branch,'')
 	                   FROM events WHERE run=? AND kind='phase_end')
-	             ORDER BY at DESC LIMIT 1`, run, run).Scan(&phase)
+	             ORDER BY at DESC LIMIT 1`, run, run).Scan(&phase))
 	var last sql.NullFloat64
-	db.QueryRow(`SELECT max(at) FROM events WHERE run=? AND kind IN ('`+
-		strings.Join(wdProgress, "','")+`')`, run).Scan(&last)
+	settleScan(db.QueryRow(`SELECT max(at) FROM events WHERE run=? AND kind IN ('`+
+		strings.Join(wdProgress, "','")+`')`, run).Scan(&last))
 	var started float64
-	db.QueryRow(`SELECT coalesce(started,0) FROM runs WHERE run=?`, run).Scan(&started)
+	settleScan(db.QueryRow(`SELECT coalesce(started,0) FROM runs WHERE run=?`, run).Scan(&started))
 	mu.Unlock()
 	rule = "limits.wait"
 	limit, ok := conf.num("limits", "wait")
@@ -870,14 +870,14 @@ func wdMeta(name string) (float64, bool) {
 func wdPutMeta(name string, v float64) {
 	mu.Lock()
 	defer mu.Unlock()
-	db.Exec(`INSERT INTO watchdog_meta (name, value) VALUES (?,?)
-	         ON CONFLICT (name) DO UPDATE SET value = excluded.value`, name, v)
+	logExec(db.Exec(`INSERT INTO watchdog_meta (name, value) VALUES (?,?)
+	         ON CONFLICT (name) DO UPDATE SET value = excluded.value`, name, v))
 }
 
 func wdSetMeta(name string, v float64) {
 	mu.Lock()
 	defer mu.Unlock()
-	db.Exec(`INSERT INTO watchdog_meta (name, value) VALUES (?,?) ON CONFLICT DO NOTHING`, name, v)
+	logExec(db.Exec(`INSERT INTO watchdog_meta (name, value) VALUES (?,?) ON CONFLICT DO NOTHING`, name, v))
 }
 
 // wdSay writes the watchdog's own event, where the dashboard and /search read
@@ -1000,7 +1000,7 @@ func wdCycles(where string, args ...any) []wdCycle {
 	if err != nil {
 		return nil
 	}
-	defer cycleRows.Close()
+	defer func() { logClose(cycleRows.Close()) }()
 	var out []wdCycle
 	for cycleRows.Next() {
 		var c wdCycle
@@ -1021,7 +1021,7 @@ func wdUpdate(id int64, set string, args ...any) {
 	defer mu.Unlock()
 	args = append([]any{wdNow()}, args...)
 	args = append(args, id)
-	db.Exec(`UPDATE watchdog_cycles SET updated=?, `+set+` WHERE id=?`, args...)
+	logExec(db.Exec(`UPDATE watchdog_cycles SET updated=?, `+set+` WHERE id=?`, args...))
 }
 
 // wdMove puts a cycle into a new state, with whatever else changed on the way.
@@ -1044,8 +1044,8 @@ func spentCycles(root string) int {
 	mu.Lock()
 	defer mu.Unlock()
 	var n int
-	db.QueryRow(`SELECT count(*) FROM watchdog_cycles WHERE root=? AND state<>?`,
-		root, wdExhausted).Scan(&n)
+	settleScan(db.QueryRow(`SELECT count(*) FROM watchdog_cycles WHERE root=? AND state<>?`,
+		root, wdExhausted).Scan(&n))
 	return n
 }
 
@@ -1093,8 +1093,8 @@ func watchdogTick(conf Config) {
 			// Not a drop, and never will be: the row is finished. A marker so
 			// it is not read again every tick.
 			mu.Lock()
-			db.Exec(`INSERT INTO watchdog_meta (name, value) VALUES (?,?) ON CONFLICT DO NOTHING`,
-				"seen:"+run, wdNow())
+			logExec(db.Exec(`INSERT INTO watchdog_meta (name, value) VALUES (?,?) ON CONFLICT DO NOTHING`,
+				"seen:"+run, wdNow()))
 			mu.Unlock()
 			continue
 		}
@@ -1120,7 +1120,7 @@ func finishedSince(since float64) []string {
 	if err != nil {
 		return nil
 	}
-	defer runRows.Close()
+	defer func() { logClose(runRows.Close()) }()
 	var out []string
 	for runRows.Next() {
 		var r string
@@ -1606,7 +1606,7 @@ func transientDrop(d *dropFact) bool {
 	}
 	var summary string
 	mu.Lock()
-	db.QueryRow(`SELECT coalesce(summary,'') FROM runs WHERE run=?`, d.run).Scan(&summary)
+	settleScan(db.QueryRow(`SELECT coalesce(summary,'') FROM runs WHERE run=?`, d.run).Scan(&summary))
 	mu.Unlock()
 	return strings.HasPrefix(strings.TrimSpace(summary), streamBroke)
 }
@@ -2489,8 +2489,8 @@ func fixEnded(c wdCycle) (bool, string) {
 	defer mu.Unlock()
 	var run sql.NullString
 	var finished sql.NullFloat64
-	db.QueryRow(`SELECT q.run, r.finished FROM queue q LEFT JOIN runs r ON r.run = q.run
-	             WHERE q.id=?`, c.fixQueue.Int64).Scan(&run, &finished)
+	settleScan(db.QueryRow(`SELECT q.run, r.finished FROM queue q LEFT JOIN runs r ON r.run = q.run
+	             WHERE q.id=?`, c.fixQueue.Int64).Scan(&run, &finished))
 	return finished.Valid, run.String
 }
 
@@ -2542,7 +2542,7 @@ func deploysSaid(merged float64) string {
 	if err != nil {
 		return ""
 	}
-	defer deployRows.Close()
+	defer func() { logClose(deployRows.Close()) }()
 	counts := map[string]int{}
 	var order []string
 	var lastRun, lastStatus, lastDetail string
@@ -2598,8 +2598,8 @@ func runParams(run string) map[string]any {
 func startParams(run string) map[string]any {
 	mu.Lock()
 	var raw string
-	db.QueryRow(`SELECT coalesce((payload->'tags'->>'params'),'') FROM events
-	             WHERE run=? AND kind='run_start' ORDER BY id LIMIT 1`, run).Scan(&raw)
+	settleScan(db.QueryRow(`SELECT coalesce((payload->'tags'->>'params'),'') FROM events
+	             WHERE run=? AND kind='run_start' ORDER BY id LIMIT 1`, run).Scan(&raw))
 	mu.Unlock()
 	var out map[string]any
 	if raw == "" || json.Unmarshal([]byte(raw), &out) != nil {
@@ -2628,9 +2628,9 @@ func queueFreshResume(d *dropFact) (int64, *ticketAction) {
 func budgetRenewals(name string) int {
 	var n int
 	mu.Lock()
-	db.QueryRow(`SELECT count(*) FROM queue WHERE name = ?
+	settleScan(db.QueryRow(`SELECT count(*) FROM queue WHERE name = ?
 	             AND jnum(payload::jsonb->'fresh_budget') = 1 AND requested > ?`,
-		name, wdNow()-86400).Scan(&n)
+		name, wdNow()-86400).Scan(&n))
 	mu.Unlock()
 	return n
 }
@@ -2695,9 +2695,9 @@ func replayOf(name, source string, after float64) string {
 	mu.Lock()
 	defer mu.Unlock()
 	var run string
-	db.QueryRow(`SELECT r.run FROM runs r JOIN events e ON e.run = r.run AND e.kind = 'replay'
+	settleScan(db.QueryRow(`SELECT r.run FROM runs r JOIN events e ON e.run = r.run AND e.kind = 'replay'
 	             WHERE r.name = ? AND (e.payload->>'source_run') = ? AND r.started > ?
-	             ORDER BY r.started LIMIT 1`, name, source, after).Scan(&run)
+	             ORDER BY r.started LIMIT 1`, name, source, after).Scan(&run))
 	return run
 }
 
@@ -2735,7 +2735,7 @@ func droppedAt(run string, or float64) float64 {
 	mu.Lock()
 	defer mu.Unlock()
 	var at sql.NullFloat64
-	db.QueryRow(`SELECT finished FROM runs WHERE run=?`, run).Scan(&at)
+	settleScan(db.QueryRow(`SELECT finished FROM runs WHERE run=?`, run).Scan(&at))
 	if at.Valid {
 		return at.Float64
 	}
@@ -2748,7 +2748,7 @@ func runOutcome(run string) (string, bool, string) {
 	defer mu.Unlock()
 	var finished sql.NullFloat64
 	var verdict sql.NullString
-	db.QueryRow(`SELECT finished, verdict FROM runs WHERE run=?`, run).Scan(&finished, &verdict)
+	settleScan(db.QueryRow(`SELECT finished, verdict FROM runs WHERE run=?`, run).Scan(&finished, &verdict))
 	return run, finished.Valid, verdict.String
 }
 
@@ -2759,8 +2759,8 @@ func withdraw(row sql.NullInt64) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	db.Exec(`UPDATE queue SET state='done', finished=? WHERE id=? AND state='waiting'`,
-		wdNow(), row.Int64)
+	logExec(db.Exec(`UPDATE queue SET state='done', finished=? WHERE id=? AND state='waiting'`,
+		wdNow(), row.Int64))
 }
 
 // queueOutcome is the same four facts for any queue row the watchdog put
@@ -2774,12 +2774,12 @@ func queueRefusal(row sql.NullInt64) string {
 	mu.Lock()
 	defer mu.Unlock()
 	var why string
-	db.QueryRow(`SELECT left(j.outcome, 400) FROM queue q JOIN judgements j
+	settleScan(db.QueryRow(`SELECT left(j.outcome, 400) FROM queue q JOIN judgements j
 	               ON j.rule='queue.parallel' AND j.subject=q.name
 	              AND j.at >= q.started - 1 AND j.at <= coalesce(q.finished, q.started) + 1
 	             WHERE q.id=? AND q.state='done' AND coalesce(q.run,'') = ''
 	               AND j.outcome NOT LIKE '%"run_id"%'
-	             ORDER BY j.at DESC LIMIT 1`, row.Int64).Scan(&why)
+	             ORDER BY j.at DESC LIMIT 1`, row.Int64).Scan(&why))
 	return why
 }
 
@@ -2791,9 +2791,9 @@ func queueOutcome(row sql.NullInt64) (string, bool, string, float64) {
 	defer mu.Unlock()
 	var run, verdict sql.NullString
 	var started, finished sql.NullFloat64
-	db.QueryRow(`SELECT q.run, q.started, r.finished, r.verdict FROM queue q
+	settleScan(db.QueryRow(`SELECT q.run, q.started, r.finished, r.verdict FROM queue q
 	             LEFT JOIN runs r ON r.run = q.run WHERE q.id=?`, row.Int64).
-		Scan(&run, &started, &finished, &verdict)
+		Scan(&run, &started, &finished, &verdict))
 	return run.String, finished.Valid, verdict.String, started.Float64
 }
 
@@ -2803,7 +2803,7 @@ func watchdogState(run string) map[string]any {
 	root := run
 	if run != "" {
 		mu.Lock()
-		db.QueryRow(`SELECT root FROM watchdog_drops WHERE run=?`, run).Scan(&root)
+		settleScan(db.QueryRow(`SELECT root FROM watchdog_drops WHERE run=?`, run).Scan(&root))
 		mu.Unlock()
 	}
 	where, whereArgs := "1=1", []any{}
@@ -2822,7 +2822,7 @@ func wdDropRows(where string, args []any) []map[string]any {
 	if err != nil {
 		return drops
 	}
-	defer dropRows.Close()
+	defer func() { logClose(dropRows.Close()) }()
 	{
 		for dropRows.Next() {
 			var run, root, name, mode, phase, cause, verdict, ev sql.NullString
@@ -2849,7 +2849,7 @@ func wdCycleRows(where string, args []any) []map[string]any {
 	if err != nil {
 		return cycles
 	}
-	defer cycleRows.Close()
+	defer func() { logClose(cycleRows.Close()) }()
 	{
 		for cycleRows.Next() {
 			var id int64
@@ -2887,8 +2887,8 @@ func poolBack(run string) float64 {
 	mu.Lock()
 	defer mu.Unlock()
 	var back float64
-	db.QueryRow(`SELECT coalesce(jnum(payload->'pool_back'), 0) FROM events
-	             WHERE run = ? AND kind = 'run_end' ORDER BY id DESC LIMIT 1`, run).Scan(&back)
+	settleScan(db.QueryRow(`SELECT coalesce(jnum(payload->'pool_back'), 0) FROM events
+	             WHERE run = ? AND kind = 'run_end' ORDER BY id DESC LIMIT 1`, run).Scan(&back))
 	return back
 }
 
@@ -2901,15 +2901,15 @@ func networkRefused(d *dropFact) bool {
 	}
 	var summary string
 	mu.Lock()
-	db.QueryRow(`SELECT coalesce(summary,'') FROM runs WHERE run=?`, d.run).Scan(&summary)
+	settleScan(db.QueryRow(`SELECT coalesce(summary,'') FROM runs WHERE run=?`, d.run).Scan(&summary))
 	mu.Unlock()
 	if strings.Contains(summary, refusal) {
 		return true
 	}
 	var n int
 	mu.Lock()
-	db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND payload::text ILIKE ?`,
-		d.run, "%"+refusal+"%").Scan(&n)
+	settleScan(db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND payload::text ILIKE ?`,
+		d.run, "%"+refusal+"%").Scan(&n))
 	mu.Unlock()
 	return n > 0
 }

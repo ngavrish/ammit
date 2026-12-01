@@ -85,10 +85,10 @@ func judgeBy(who *handWho, scope, run, subject, rule string, threshold, observed
 		}
 	}
 	mu.Lock()
-	db.Exec(`INSERT INTO judgements (at, run, scope, subject, rule, threshold,
+	logExec(db.Exec(`INSERT INTO judgements (at, run, scope, subject, rule, threshold,
 	         observed, action, outcome, member, member_name, via) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 		float64(time.Now().UnixNano())/1e9, run, scope, subject, rule, threshold,
-		observed, action, outcome, member, name, via)
+		observed, action, outcome, member, name, via))
 	mu.Unlock()
 	// WARN is called out, because a warning is the only judgement that changes
 	// nothing: the run carries on, and if the line reads like every other line
@@ -193,8 +193,8 @@ func judgeEmptyRun(run, verdict, summary string) {
 	var turns float64
 	var started, finished sql.NullFloat64
 	mu.Lock()
-	db.QueryRow(`SELECT coalesce(turns,0), started, finished FROM runs WHERE run=?`,
-		run).Scan(&turns, &started, &finished)
+	settleScan(db.QueryRow(`SELECT coalesce(turns,0), started, finished FROM runs WHERE run=?`,
+		run).Scan(&turns, &started, &finished))
 	mu.Unlock()
 	if turns >= floor {
 		return
@@ -346,9 +346,9 @@ func act(name string, conf Config, ctx map[string]string) string {
 func finish(run, verdict, summary string) {
 	mu.Lock()
 	now := float64(time.Now().UnixNano()) / 1e9
-	db.Exec(`UPDATE runs SET finished=?, verdict=?, summary=? WHERE run=?`,
-		now, verdict, summary, run)
-	db.Exec(`UPDATE queue SET state='done', finished=? WHERE run=?`, now, run)
+	logExec(db.Exec(`UPDATE runs SET finished=?, verdict=?, summary=? WHERE run=?`,
+		now, verdict, summary, run))
+	logExec(db.Exec(`UPDATE queue SET state='done', finished=? WHERE run=?`, now, run))
 	closeStopsOf(run, now)
 	mu.Unlock()
 	closeSpansOf(run, now, "the run ended")
@@ -1175,7 +1175,7 @@ func hostRun(run string) bool {
 	mu.Lock()
 	defer mu.Unlock()
 	var n int
-	db.QueryRow(`SELECT count(*) FROM events WHERE run = ? AND kind = 'run_start'
-	               AND `+whereOf("payload")+` = 'local'`, run).Scan(&n)
+	settleScan(db.QueryRow(`SELECT count(*) FROM events WHERE run = ? AND kind = 'run_start'
+	               AND `+whereOf("payload")+` = 'local'`, run).Scan(&n))
 	return n > 0
 }

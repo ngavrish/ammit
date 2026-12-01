@@ -102,7 +102,7 @@ func activeTickets(since float64) []string {
 		log.Printf("ammit: reporter: %v", err)
 		return nil
 	}
-	defer ticketRows.Close()
+	defer func() { logClose(ticketRows.Close()) }()
 	var out []string
 	for ticketRows.Next() {
 		var n string
@@ -239,7 +239,7 @@ func watchdogLines(ticket string) []string {
 	if err != nil {
 		return nil
 	}
-	defer cycleRows.Close()
+	defer func() { logClose(cycleRows.Close()) }()
 	var out []string
 	for cycleRows.Next() {
 		var cycle int
@@ -266,7 +266,7 @@ func queuedLines(ticket string) []string {
 	if err != nil {
 		return nil
 	}
-	defer queueRows.Close()
+	defer func() { logClose(queueRows.Close()) }()
 	var out []string
 	for queueRows.Next() {
 		var payload string

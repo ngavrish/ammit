@@ -551,7 +551,7 @@ func sweepActions(conf Config) {
 			}
 		}
 		_ = closed.Err() // a cut-off read closes the rest next tick
-		closed.Close()
+		closeRows(closed)
 	}
 	if openRows, err := db.Query(`SELECT id, ticket, run, owner, opened FROM ticket_actions
 	                                     WHERE state='open' AND kind='stop'`); err == nil {
@@ -562,7 +562,7 @@ func sweepActions(conf Config) {
 			}
 		}
 		_ = openRows.Err() // a cut-off read is the shorter answer it always was
-		openRows.Close()
+		closeRows(openRows)
 	}
 	mu.Unlock()
 	limit, ok := conf.num("timeouts", "run_close")

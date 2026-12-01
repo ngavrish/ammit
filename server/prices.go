@@ -163,5 +163,5 @@ func spentUSD(r openRun) float64 {
 
 func servePrices(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(pricesJSON)
+	logWrite(w.Write(pricesJSON))
 }

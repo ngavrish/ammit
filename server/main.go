@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -505,7 +506,7 @@ func rows2json(w http.ResponseWriter, query string, args ...any) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	defer queried.Close()
+	defer func() { logClose(queried.Close()) }()
 	cols, _ := queried.Columns()
 	types := columnTypes(queried)
 	// An empty answer is [], never null: a nil slice marshals to null, and
@@ -530,7 +531,7 @@ func rows2json(w http.ResponseWriter, query string, args ...any) {
 func writeJSON(w http.ResponseWriter, code int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(payload)
+	logEncode(json.NewEncoder(w).Encode(payload))
 }
 
 var validName = regexp.MustCompile(`^[\w.:/-]{1,120}$`)
@@ -942,7 +943,7 @@ func main() {
 		}
 		sort.Strings(dropped)
 		dir := docsDir + "/" + safeName(in.Run)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
@@ -957,7 +958,7 @@ func main() {
 		var file *os.File
 		var err error
 		for attempt := 1; ; attempt++ {
-			file, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+			file, err = os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 			if !errors.Is(err, fs.ErrExist) || attempt > 1000 {
 				break
 			}
@@ -1038,7 +1039,7 @@ func main() {
 				map[string]string{"error": "reads only: the query must start with SELECT or WITH"})
 			return
 		}
-		writeJSON(w, http.StatusOK, rows(sqlText))
+		writeJSON(w, http.StatusOK, rows(r.Context(), sqlText))
 	})
 
 	// The same levers ammit pulls, offered to a hand. The command must be one
@@ -1184,11 +1185,11 @@ func main() {
 			if err != nil || holder != in.Holder {
 				at = now
 			}
-			db.Exec(`INSERT INTO leases (name, holder, at, expires) VALUES (?,?,?,?)
+			logExec(db.Exec(`INSERT INTO leases (name, holder, at, expires) VALUES (?,?,?,?)
 			         ON CONFLICT(name) DO UPDATE SET holder=excluded.holder,
 			                                        at=excluded.at,
 			                                        expires=excluded.expires`,
-				in.Name, in.Holder, at, now+in.TTL)
+				in.Name, in.Holder, at, now+in.TTL))
 		}
 		mu.Unlock()
 		if held {
@@ -1459,14 +1460,14 @@ func main() {
 				}
 			}
 			_ = openRows.Err() // a cut-off read is the shorter list it always was
-			openRows.Close()
+			closeRows(openRows)
 		}
 		mu.Unlock()
 		if out == nil {
 			out = []live{}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"quiet_allowed": quiet, "running": out})
+		logEncode(json.NewEncoder(w).Encode(map[string]any{"quiet_allowed": quiet, "running": out}))
 	})
 
 	// What the services themselves said. Their own logs lived in their
@@ -1519,7 +1520,8 @@ func main() {
 
 	log.Printf("ammit: listening on :%s, limits from %s, db %s%s", port, confPath, dbLabel(dsn),
 		map[bool]string{true: " (dry run)", false: ""}[dryRun])
-	log.Fatal(http.ListenAndServe(":"+port, mux))
+	server := &http.Server{Addr: ":" + port, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	log.Fatal(server.ListenAndServe())
 }
 
 // archive moves finished runs older than retention.days into the archive
