@@ -395,6 +395,12 @@ their workflow. Ammit assumes the pipeline exists and adds one client call: the
 limits, the queue and the dashboard arrive without a rewrite. If the control
 plane is the thing you want to replace, use Temporal.
 
+## Lint
+
+One script, `tools/ci_lint.sh`, is what CI (`.github/workflows/lint.yml`) runs and what `.githooks/pre-push` runs, so a push is refused for exactly what CI would fail it for. There is no skip variable. It runs gofmt, go build, go vet, the golangci-lint ratchet, ruff (all rule families except formatting and taste) and mypy (strict) held under a ratchet in `deploy/py-lint-baseline.json`, the no-new-comments check and the naming check. Debt can be paid and never taken on; `python3 tools/py_lint.py --baseline` locks a gain in.
+
+Once per clone: `sh tools/hooks-install.sh` (sets `core.hooksPath` to `.githooks`). Needs `pip install ruff==0.16.6 mypy`.
+
 ## License
 
 MIT

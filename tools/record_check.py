@@ -36,12 +36,12 @@ def allowlist() -> tuple[set[str], dict[str, set[str]], set[str]]:
     """The three lists in server/record.go, as sets."""
     record_go = (AMMIT / "server/record.go").read_text()
     envelope = set(re.findall(
-        r'"([^"]+)"', re.search(r"var envelope = \[\]string\{(.*?)\}", record_go, re.S).group(1)))
-    block = re.search(r"var perKind = map\[string\]\[\]string\{(.*?)\n\}\n", record_go, re.S).group(1)
+        r'"([^"]+)"', re.search(r"var envelope = \[\]string\{(.*?)\}", record_go, re.DOTALL).group(1)))
+    block = re.search(r"var perKind = map\[string\]\[\]string\{(.*?)\n\}\n", record_go, re.DOTALL).group(1)
     per = {kind_match.group(1): set(re.findall(r'"([^"]+)"', kind_match.group(2)))
-           for kind_match in re.finditer(r'"([a-z_]+)":\s*\{(.*?)\}', block, re.S)}
+           for kind_match in re.finditer(r'"([a-z_]+)":\s*\{(.*?)\}', block, re.DOTALL)}
     docs = set(re.findall(
-        r'"([^"]+)"', re.search(r"var documentFields = \[\]string\{(.*?)\}", record_go, re.S).group(1)))
+        r'"([^"]+)"', re.search(r"var documentFields = \[\]string\{(.*?)\}", record_go, re.DOTALL).group(1)))
     return envelope, per, docs
 
 

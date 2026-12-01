@@ -68,14 +68,14 @@ def _get(path: str, query: dict[str, str], as_json: bool) -> str:
     req = urllib.request.Request(url, headers={"Accept": accept}, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
-            reply = response.read().decode("utf-8", "replace")
+            reply: str = response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace").strip()
         raise SystemExit(f"ammit: {exc.code} from {url}\n{detail}") from exc
     except (urllib.error.URLError, OSError) as exc:
         raise SystemExit(f"ammit: cannot reach {endpoint()} ({exc})") from exc
     if as_json:
-        return json.dumps(json.loads(reply), indent=2)
+        return str(json.dumps(json.loads(reply), indent=2))
     return reply
 
 
