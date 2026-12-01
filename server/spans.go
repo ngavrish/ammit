@@ -581,6 +581,6 @@ func freshBudget(run string) bool {
 	if json.Unmarshal([]byte(payload), &p) != nil {
 		return true
 	}
-	fresh, said := p["fresh_budget"].(bool)
-	return fresh || !said
+	fresh, asked := p["fresh_budget"].(bool)
+	return fresh || !asked
 }
