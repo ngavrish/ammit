@@ -33,10 +33,10 @@ def mypy_counts() -> dict[str, int]:
     report = run(["mypy"])
     counts: dict[str, int] = {}
     for report_line in report.stdout.splitlines():
-        found = MYPY_CODE.search(report_line)
-        if found:
-            key = "mypy-" + found.group(1)
-            counts[key] = counts.get(key, 0) + 1
+        code_match = MYPY_CODE.search(report_line)
+        if code_match:
+            mypy_rule = "mypy-" + code_match.group(1)
+            counts[mypy_rule] = counts.get(mypy_rule, 0) + 1
         elif ": error: " in report_line:
             counts["mypy-other"] = counts.get("mypy-other", 0) + 1
     if report.returncode not in (0, 1):
@@ -67,10 +67,10 @@ def main() -> int:
         print(f"  note    no {BASELINE} yet - run with --baseline")
     worse = [f"{rule}: {count}, was {base.get(rule, 0)}" for rule, count in sorted(counts.items()) if count > base.get(rule, 0)]
     paid = [f"{rule}: {counts.get(rule, 0)}, was {was}" for rule, was in sorted(base.items()) if counts.get(rule, 0) < was]
-    for entry in paid:
-        print(f"  paid    {entry}")
-    for entry in worse:
-        print(f"  WORSE   {entry}")
+    for rule_line in paid:
+        print(f"  paid    {rule_line}")
+    for rule_line in worse:
+        print(f"  WORSE   {rule_line}")
     if worse:
         print(f"PY-LINT RED: {len(worse)} rule(s) grew. Debt here can be paid and never taken on.")
         return 1
