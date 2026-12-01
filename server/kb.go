@@ -10,26 +10,6 @@ import (
 	"time"
 )
 
-// What a product's runs have learned about the product, kept per project.
-//
-// A new product does not come with an answer to "how is this feature switched
-// on, and which environment can a test run it on". APF-2327 (2026-10-09 to
-// 12) spent three days finding out that its UAT had no /test-support and no
-// readable log while the local stand had both - and the next ticket of the same
-// product would have started from nothing again. The runner's
-// /runs/_memory/<ticket> is per ticket and a learning event is a sentence; an
-// answer the next run can act on is a row with a probe in it.
-//
-// One row per (project, topic). topic is a flag key, "environments" for the
-// product's environment map, "dependency:<name>" for what a test meets when a
-// requirement reaches outside the service (real per environment, an approved
-// simulator, or nothing at all), or "simulator:<key>" for a simulator the
-// product itself ships. kind says which: feature_switch, environment,
-// dependency or simulator. body is the answer as the envplan phase wrote it - mechanism
-// per environment, how to turn it on and off, the probe that proves it, the
-// citation. A run that finds the probe failing marks the row stale; the next
-// envplan re-learns it and writes it again, which clears the mark.
-
 const kbSchema = `
 CREATE TABLE IF NOT EXISTS kb (
     project    TEXT NOT NULL,
@@ -45,17 +25,11 @@ CREATE TABLE IF NOT EXISTS kb (
     PRIMARY KEY (project, topic)
 );`
 
-// kbKinds is the closed list; a typo that lands is a row nobody asks for.
 var kbKinds = map[string]bool{"feature_switch": true, "environment": true,
 	"dependency": true, "simulator": true}
 
-// kbSimulatorFields are what a simulator entry must carry. Only a simulator
-// the product ships is approved - its compose file, its ci-tests fixtures - and
-// the citation is what says so: a simulator nobody can point at in the product
-// is a mock somebody invented, and the base refuses to hand it out.
 var kbSimulatorFields = []string{"dependency", "simulator", "start", "admin", "probe", "covers", "citations"}
 
-// kbBodyProblem says why a body cannot be stored for its kind; "" when it can.
 func kbBodyProblem(kind string, body map[string]any) string {
 	switch kind {
 	case "simulator":
@@ -107,8 +81,6 @@ type kbEntry struct {
 
 func kbNow() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 
-// putKB writes or replaces one entry. Writing an entry again is how a stale one
-// is re-learned: the mark goes with the old body.
 func putKB(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	var in kbEntry
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -132,8 +104,7 @@ func putKB(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	savedAt := kbNow()
-	// Indexed in words as well, so a question that does not know the topic
-	// finds the entry (kb_docs.go). Embedded before the lock.
+
 	kbDocument := kbDoc{Project: in.Project, Topic: "entry:" + in.Topic, Kind: in.Kind,
 		Text: kbEntryText(in), Cite: kbEntryCite(in), LearnedBy: in.LearnedBy}
 	emb := embedKBDoc(r.Context(), kbDocument)
@@ -158,7 +129,6 @@ func putKB(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 		"indexed": derr == nil, "embedded": embedded})
 }
 
-// staleKB marks an entry whose probe failed: {project, topic, why, run}.
 func staleKB(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Project string `json:"project"`
@@ -180,7 +150,7 @@ func staleKB(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	staledCount, _ := staled.RowsAffected()
-	// A document of the same topic, or the entry's own words, go stale with it.
+
 	staledCount += staleKBDoc(r.Context(), in.Project, in.Topic, in.Why)
 	staledCount += staleKBDoc(r.Context(), in.Project, "entry:"+in.Topic, in.Why)
 	if staledCount == 0 {
@@ -190,8 +160,6 @@ func staleKB(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// getKB answers ?project=<p>[&topic=<t>][&kind=<k>]: every entry of the
-// project, stale ones included and marked, so a run sees what it must re-learn.
 func getKB(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	project := strings.TrimSpace(query.Get("project"))
@@ -202,7 +170,7 @@ func getKB(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	topic, kind := strings.TrimSpace(query.Get("topic")), strings.TrimSpace(query.Get("kind"))
 	mu.Lock()
 	matchedEntries := []kbEntry{}
-	// An empty filter matches every row: one statement, no SQL built from parts.
+
 	err := kbEach(r.Context(), func(rows *sql.Rows) {
 		var e kbEntry
 		var body string
@@ -224,12 +192,6 @@ func getKB(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"project": project, "entries": matchedEntries})
 }
 
-// forgetKB deletes an entry and its documents outright: DELETE /kb/docs with
-// {project, topic, why, run}. Stale was not enough. On 2026-10-23 four entries
-// said APF-3122's UAT job did not exist - a principal without CAN_VIEW had
-// listed the jobs and seen none - and the ticket named the job's task; marked
-// stale, they still came back to every question about that flag. Something
-// the ticket or its discussion contradicts is not kept at all.
 func forgetKB(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Project string `json:"project"`

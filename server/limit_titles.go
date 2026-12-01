@@ -2,11 +2,6 @@ package main
 
 import "encoding/json"
 
-// What each limit is called when a person reads it. The key is what the
-// config, the events and the queries say - limits.usd_per_run - and that
-// stays the key everywhere a machine looks; the title is what the charts
-// draw beside the dashed line and what the Limits page prints above the
-// field. One map, served to both pages, so the two never drift.
 var limitTitles = map[string]string{
 	"limits.usd_per_run":         "Cost cap per run",
 	"limits.turns_per_run":       "Turn cap per run",
@@ -39,7 +34,6 @@ var limitTitles = map[string]string{
 	"timeouts.run_close":         "Stop acknowledgement timeout",
 }
 
-// limitTitlesJS is the map as a JavaScript literal, for the pages.
 func limitTitlesJS() string {
 	encoded, _ := json.Marshal(limitTitles)
 	return string(encoded)

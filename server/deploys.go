@@ -9,23 +9,9 @@ import (
 	"time"
 )
 
-// What the deploy is doing, so a run can decline to start into it.
-//
-// The lease answers "is a deploy holding the machine right now". It does not
-// answer "is one about to", nor "did the last one finish" - and a run started
-// in either window runs against a stack that is part old: containers built
-// from one commit, a flow catalog read from another, every finding after that
-// attributed to the code under test.
-//
-// The deploy posts here when it starts and again when it ends, whatever the
-// end was. A run reads it before dispatch. Nothing here blocks anything: it
-// is a fact, and the decision belongs to whoever is about to spend an hour.
-
-// deployStates is the closed list. A status outside it is a typo, and a typo
-// that lands reads as "not running" to everyone who asks.
 var deployStates = map[string]bool{
 	"running": true, "success": true, "failure": true, "cancelled": true,
-	"yielded": true, // stood aside for a run that was already going
+	"yielded": true,
 }
 
 type deployIn struct {
@@ -59,13 +45,6 @@ func putDeploy(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": status})
 }
 
-// getDeploy answers with the last thing the deploy said, and whether a run
-// should start into it.
-//
-// `clear` is the whole answer for a caller that wants one: the last deploy
-// finished and it finished well. A deploy still running, or one that ended
-// badly, is not a reason this service refuses anything - it is a reason the
-// caller should.
 func getDeploy(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	mu.Lock()
 	deployRow := db.QueryRowContext(r.Context(),
@@ -75,8 +54,7 @@ func getDeploy(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	err := deployRow.Scan(&at, &run, &status, &detail, &shas)
 	mu.Unlock()
 	if err == sql.ErrNoRows {
-		// Nothing has ever been said. A deployment where the deploy does not
-		// report is not one where every run must refuse to start.
+
 		writeJSON(w, http.StatusOK, map[string]any{
 			"known": false, "clear": true,
 			"why": "no deploy has reported here yet"})
@@ -96,26 +74,8 @@ func getDeploy(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// yieldHold is how long a deploy that stood aside for a live run keeps new
-// runs from starting. A deploy that yields now waits in its own job and says
-// "yielded" every thirty seconds until the run ends (chiron-actions #6), so a
-// fresh yield means a deploy is waiting. Two minutes with no word from it is a
-// job that has ended, and that holds nothing. It was an hour, on the belief
-// that the schedule came back every few minutes: GitHub delivered the next
-// tick more than half an hour late, and APF-3122's resume was refused from
-// 12:51 on 2026-10-26 with nothing live on the stand.
 const yieldHold = 120.0
 
-// deployClear is whether a run may start after the deploy last said status,
-// age seconds ago, and why not when it may not.
-//
-// "yielded" used to be clear, and that starved the deploy: it stands aside for
-// a live run, the run ends, and the next one - a retry, a resume, a watchdog
-// fix run - starts thirty seconds later, long before the deploy comes back to
-// look. On 2026-10-21 eleven deploys in a row yielded, 22:00 to 23:54, to
-// APF-3301's back-to-back runs, and the watchdog cycle that had merged
-// ammit#103 failed as "no deploy reported success after the merge within
-// timeouts.watchdog_deploy" (run 03405ee1, cycle 1).
 func deployClear(status string, age float64) (bool, string) {
 	switch status {
 	case "running":
@@ -134,8 +94,6 @@ func deployClear(status string, age float64) (bool, string) {
 	return true, ""
 }
 
-// lastDeployClear is deployClear for the last thing the deploy said; nothing
-// said is clear, as it is for GET /deploy. The caller holds mu.
 func lastDeployClear() (bool, string) {
 	var at float64
 	var status string

@@ -8,25 +8,6 @@ import (
 	"unicode/utf8"
 )
 
-// Two runs of the same ticket, side by side, in the four numbers that decide
-// whether a change to the pipeline was worth making.
-//
-// It kept happening: a prompt was rewritten, a phase was split, a model was
-// swapped, and the argument about whether it helped was had over two terminal
-// windows of scrollback. Two runs were compared on turns and money once and
-// the conclusion was wrong, because the flows differed and nothing put them in
-// the same table.
-//
-// So: calls by kind, turns, tokens, dollars, wall time and idle time, plus the
-// calls the guard refused counted by the rule that refused them, per phase or
-// per agent, for both runs, with the difference already worked out.
-// Nothing here is a new measurement - every number comes out of calls, turns,
-// the event spans and runs, which have held them all along. What was missing
-// was the subtraction.
-
-// idleGap is the silence that counts as idle. Same 120 seconds the charts use:
-// longer than any gap a working run leaves between events, shorter than any
-// pause worth calling a stall.
 const idleGap = 120
 
 type cmpRow struct {
@@ -37,20 +18,12 @@ type cmpRow struct {
 	USD                                        float64
 	Wall, Idle                                 float64
 
-	// Refused is how many calls the guard turned away, by the rule that did
-	// it, with "" for a refusal that carried no rule. Not a metric column:
-	// the set of rules is open, so it is a map rather than fourteen more
-	// headings, and it is not subtracted - a rule that fired twice in a and
-	// not at all in b is read off the two lines.
 	Refused map[string]int64
 
-	// firstAt and lastAt back the wall-time fallback for a group whose span
-	// never closed, and are not reported themselves.
 	firstAt, lastAt float64
 	sawSpan         bool
 }
 
-// refuse counts one rule's refusals on this row.
 func (r *cmpRow) refuse(rule string, n int64) {
 	if r.Refused == nil {
 		r.Refused = map[string]int64{}
@@ -61,7 +34,7 @@ func (r *cmpRow) refuse(rule string, n int64) {
 type metricDef struct {
 	key, head string
 	get       func(*cmpRow) float64
-	unit      string // count | tokens | usd | seconds
+	unit      string
 }
 
 var cmpMetrics = []metricDef{
@@ -110,9 +83,6 @@ type runRef struct {
 	Found    bool    `json:"-"`
 }
 
-// resolveRun takes either the run id or the ticket it was run for. A person
-// asks for APF-1934 and means the newest one; a query asks for the uuid and
-// means exactly that row.
 func resolveRun(want string) runRef {
 	var r runRef
 	var name, verdict any
@@ -143,12 +113,6 @@ func resolveRun(want string) runRef {
 	return r
 }
 
-// gather reads one run's numbers out of the tables that already hold them,
-// grouped by phase or by agent.
-//
-// Grouped by agent rather than by session id: a session id is a fresh twelve
-// hex characters every time, so two runs share none of them, and "the coder"
-// is the thing a comparison is actually about.
 func gather(run, by string) (map[string]*cmpRow, *cmpRow) {
 	col := "phase"
 	if by == "agent" {
@@ -164,15 +128,12 @@ func gather(run, by string) (map[string]*cmpRow, *cmpRow) {
 		return fresh
 	}
 	total := &cmpRow{}
-	// What the bills said, for the totals row, under the same rule as a row:
-	// the turn's own counts win, and the bill fills in only where the turns
-	// carried none.
+
 	var billedIn, billedOut float64
 
 	mu.Lock()
 	defer mu.Unlock()
 
-	// Calls, by what they were.
 	scan(`SELECT coalesce(`+col+`,''), coalesce(kind,'other'), count(*)
 	      FROM calls WHERE run=? GROUP BY 1,2`, []any{run}, func(get func(...any) bool) {
 		var key, kind string
@@ -183,12 +144,6 @@ func gather(run, by string) (map[string]*cmpRow, *cmpRow) {
 		}
 	})
 
-	// Refusals, by the rule that decided them. Read off the events rather
-	// than off calls, because the rule is the guard's own word for what it
-	// did and the calls table holds only what this service works out from a
-	// tool and its input. A refused call with no rule on it is counted under
-	// "": a guard that refuses without naming a rule is a thing worth seeing
-	// in the total rather than dropping.
 	scan(`SELECT coalesce(`+col+`,''),
 	      coalesce((payload->>'rule'),''), count(*)
 	      FROM events WHERE run=? AND kind='call'
@@ -202,10 +157,6 @@ func gather(run, by string) (map[string]*cmpRow, *cmpRow) {
 			}
 		})
 
-	// Turns and what a turn was sent and returned. tokens_out is the SDK's
-	// count and out_est the runner's measure of the same message; the larger
-	// is the honest one, and taking it here is why this is not a sum of two
-	// units.
 	scan(`SELECT coalesce(`+col+`,''), count(*),
 	      sum(coalesce(tokens_in,0)),
 	      sum(greatest(coalesce(tokens_out,0), coalesce(out_est,0)))
@@ -221,10 +172,6 @@ func gather(run, by string) (map[string]*cmpRow, *cmpRow) {
 		}
 	})
 
-	// Money, and tokens for a pipeline that reports them on the bill rather
-	// than on the turn. Not added to the turn's own counts: a client that
-	// sends both is sending the same tokens twice, so the turn wins and the
-	// bill fills in only where the turn said nothing.
 	scan(`SELECT coalesce(`+col+`,''),
 	      sum(coalesce(jnum(payload->'usd'), 0)),
 	      sum(coalesce(jnum(payload->'tokens_in'), 0)),
@@ -253,10 +200,6 @@ func gather(run, by string) (map[string]*cmpRow, *cmpRow) {
 		total.TokensOut = int64(billedOut)
 	}
 
-	// Wall time from the span that closed: a phase_end and a session_end each
-	// carry the seconds their span took, so a fan-out of seven sessions is
-	// seven session-lengths rather than one wall clock, which is the number
-	// worth comparing per agent.
 	span := "phase_end"
 	if by == "agent" {
 		span = "session_end"
@@ -266,19 +209,13 @@ func gather(run, by string) (map[string]*cmpRow, *cmpRow) {
 		func(get func(...any) bool) {
 			var key string
 			var secs float64
-			// Only a span that said how long it took counts as one. A
-			// phase_end with no seconds on it used to set the flag anyway,
-			// which suppressed the first-to-last fallback below and published
-			// a phase of length zero.
+
 			if get(&key, &secs) && secs > 0 {
 				cmp := rowFor(key)
 				cmp.Wall, cmp.sawSpan = secs, true
 			}
 		})
 
-	// Idle: every gap longer than idleGap between two things this group said.
-	// The same definition the charts draw, so "the phase was quiet for eleven
-	// minutes" means one thing in this service and not two.
 	scan(`SELECT g, sum(CASE WHEN gap > `+fmt.Sprint(idleGap)+` THEN gap ELSE 0 END),
 	      min(at), max(at) FROM (
 	        SELECT coalesce(`+col+`,'') AS g, at,
@@ -293,20 +230,12 @@ func gather(run, by string) (map[string]*cmpRow, *cmpRow) {
 		}
 	})
 
-	// A group whose span never closed still took the time it took: from its
-	// first word to its last. A run killed mid-phase would otherwise compare
-	// as a phase of length zero, which reads as the fastest run there has
-	// ever been.
 	for _, cmp := range byKey {
 		if !cmp.sawSpan && cmp.lastAt > cmp.firstAt {
 			cmp.Wall = cmp.lastAt - cmp.firstAt
 		}
 	}
 
-	// The totals row is the run, not the sum of the rows above it. Work
-	// reported without a phase - or by no agent - is in the run and in none of
-	// them, and a totals line that hid that would be the one number here that
-	// cannot be checked against anything.
 	var started, finished, usd float64
 	var lastEvent float64
 	_ = db.QueryRow(`SELECT coalesce(started,0), coalesce(finished,0), coalesce(usd,0)
@@ -326,9 +255,6 @@ func gather(run, by string) (map[string]*cmpRow, *cmpRow) {
 	return byKey, total
 }
 
-// scan runs a query and hands each row to fn through a getter that scans it.
-// A failed query leaves the numbers it would have filled at zero: half a
-// comparison beats an error page, and a zero row is visible as one.
 func scan(query string, args []any, fn func(get func(...any) bool)) {
 	queried, err := db.Query(query, args...)
 	if err != nil {
@@ -338,16 +264,10 @@ func scan(query string, args []any, fn func(get func(...any) bool)) {
 	for queried.Next() {
 		fn(func(into ...any) bool { return queried.Scan(into...) == nil })
 	}
-	// A cut-off read is a shorter table, the same as before; the error is
-	// read so it is a decision and not an accident.
+
 	_ = queried.Err()
 }
 
-// published is the number this metric is shown as: money to four places,
-// seconds to one, a count whole. One rule, used by the rows, by the deltas and
-// by the table, because a delta worked out from unrounded numbers does not
-// subtract the numbers on the page - 300 seconds against 0 published a
-// difference of -299.9985.
 func published(m metricDef, r *cmpRow) float64 {
 	switch m.unit {
 	case "usd":
@@ -371,9 +291,6 @@ func metricsJSON(r *cmpRow) map[string]any {
 	return metrics
 }
 
-// refusedJSON is the refusal counts as an object, always present and empty
-// where nothing was refused. A row that reports null for its refusals is a row
-// a reader has to ask a second question about.
 func refusedJSON(r *cmpRow) map[string]int64 {
 	refused := map[string]int64{}
 	for rule, count := range r.Refused {
@@ -382,9 +299,6 @@ func refusedJSON(r *cmpRow) map[string]int64 {
 	return refused
 }
 
-// refusedLine is the refusals of one side, sorted by count and then by rule,
-// as "rule=count rule=count". The empty rule prints as (none), because a bare
-// =1 in a terminal reads as a fault in the table.
 func refusedLine(r *cmpRow) string {
 	if len(r.Refused) == 0 {
 		return ""
@@ -410,11 +324,6 @@ func refusedLine(r *cmpRow) string {
 	return strings.Join(rulesSaid, " ")
 }
 
-// deltaJSON is b minus a, and the same as a share of a. A percentage against
-// nothing is not a large percentage, it is not a percentage: a row that was
-// zero and is now eleven reports null and lets the reader see the eleven.
-// Both numbers are the published ones, so the subtraction is the one a reader
-// can do by hand off the same page.
 func deltaJSON(a, b *cmpRow) map[string]any {
 	deltas := map[string]any{}
 	for _, metric := range cmpMetrics {
@@ -514,16 +423,12 @@ func serveCompare(mux *http.ServeMux) {
 	})
 }
 
-// compareTable is the same answer for a terminal: one block per phase or
-// agent, four lines - a, b, the difference and the difference as a share -
-// under one set of headings, and under those a refused: line for each side
-// that had a call turned away.
 func compareTable(by string, a, b runRef, keys []string,
 	rowsA, rowsB map[string]*cmpRow, totalA, totalB *cmpRow) string {
 	var s strings.Builder
 	fmt.Fprintf(&s, "by %s   a=%s (%s)   b=%s (%s)\n", by,
 		a.Run, orNone(a.Name), b.Run, orNone(b.Name))
-	// The one word in this table that is not a number, said before it appears.
+
 	s.WriteString("% is b against a: \"new\" where a was zero, " +
 		"which the JSON reports as a null pct\n\n")
 
@@ -545,8 +450,7 @@ func compareTable(by string, a, b runRef, keys []string,
 		if rowLabel == "" {
 			rowLabel = "(none)"
 		}
-		// On runes: a phase named in any alphabet but this one is otherwise cut
-		// through the middle of a character and prints as a question mark.
+
 		if utf8.RuneCountInString(rowLabel) > label {
 			rowLabel = string([]rune(rowLabel)[:label])
 		}
@@ -574,9 +478,7 @@ func compareTable(by string, a, b runRef, keys []string,
 			}
 			s.WriteString(tableRow + "\n")
 		}
-		// One line per side that had a call refused, under the numbers it
-		// belongs to. Left out where nothing was refused, so a table of a
-		// clean pair of runs is the table it was before.
+
 		for _, side := range []struct {
 			tag string
 			row *cmpRow
@@ -614,9 +516,6 @@ func cell(m metricDef, v float64) string {
 	return fmt.Sprintf("%.0f", v)
 }
 
-// signed is the difference with its sign, and a plain 0 when the difference
-// rounds away. A column reading "-0.0" is a column that has already cost
-// somebody a minute working out whether it means anything.
 func signed(m metricDef, v float64) string {
 	digits := cell(m, v)
 	if allZero(digits) {
@@ -637,11 +536,6 @@ func allZero(s string) bool {
 	return true
 }
 
-// pctCell is the % line of the table, worked out from the published numbers so
-// that two wall times both shown as 0.0 report no change rather than the
-// percentage between the digits underneath them. "new" is this table's word
-// for what the JSON calls a null pct: a row that was zero and is now
-// something, which has no percentage. The header line says so.
 func pctCell(a, b float64) string {
 	if a == 0 {
 		if b == 0 {
@@ -656,7 +550,6 @@ func pctCell(a, b float64) string {
 	return fmt.Sprintf("%.1f", pct)
 }
 
-// short keeps a token count inside a column: 1.2M reads, 1234567 does not.
 func short(v float64) string {
 	neg := ""
 	if v < 0 {

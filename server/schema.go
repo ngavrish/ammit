@@ -12,23 +12,6 @@ import (
 	"github.com/ngavrish/ammit/adapters/statestore"
 )
 
-// compatSchema is the handful of functions the queries lean on where SQLite
-// and Postgres disagree about a value, written once here rather than spelled
-// out in a hundred queries.
-//
-//	jnum(jsonb)          json_extract's number: a JSON number is itself, true
-//	                     and false are 1 and 0 (SQLite's json_extract says so),
-//	                     a string that is a number is that number, anything
-//	                     else is NULL. ->> gives text, and text in a sum is an
-//	                     error in Postgres where SQLite quietly read it.
-//	round(float8, int)   Postgres rounds numerics to places and floats only to
-//	                     whole numbers, half to even; every ROUND(x, 1) in this
-//	                     service and in every saved chart is over a float. This
-//	                     one rounds as SQLite did: the double's exact value,
-//	                     half away from zero (round(x, 0) for SQLite's round(x)).
-//	lead_int(text)       CAST(text AS INTEGER) as SQLite does it: the leading
-//	                     digits, 0 when there are none, NULL for NULL. Postgres
-//	                     refuses the cast instead.
 const compatSchema = `
 CREATE OR REPLACE FUNCTION jnum(j jsonb) RETURNS double precision
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
@@ -77,46 +60,27 @@ CREATE TABLE IF NOT EXISTS ammit_schema (
 -- one "SELECT ... FROM archive.events" away.
 CREATE SCHEMA IF NOT EXISTS archive;`
 
-// schemaVersion is what openDB brings a database to. Every statement it runs
-// is idempotent, so a start of the same version changes nothing; a change to a
-// table that CREATE IF NOT EXISTS cannot make goes in schemaSteps with the
-// next number.
 const schemaVersion = 1
 
-// schemaSteps are the changes that are not idempotent DDL, by the version they
-// bring the database to. Empty: version 1 is the first Postgres schema.
 var schemaSteps = map[int]string{}
 
-// migrate makes the tables, the functions and this month's partitions, under
-// an advisory lock so two processes starting at once (the service and the
-// copy tool) do not race each other's CREATE OR REPLACE.
-// columnAdds are the columns added to a table that already exists (migrate).
 var columnAdds = []string{
 	`ALTER TABLE calls ADD COLUMN IF NOT EXISTS why TEXT DEFAULT ''`,
-	// The wait the call happened in (sid#seq), so a call and the turn that
-	// asked for it are one trace.
+
 	`ALTER TABLE calls ADD COLUMN IF NOT EXISTS request TEXT DEFAULT ''`,
-	// Whether the guard read this call as arbitrary python: 1, 0, or
-	// NULL from a client that does not say. The gate that audits python
-	// reasons asked a regex over the signature, which is whitespace
-	// folded and cut short, and on run 4314fb3c it counted a call the
-	// guard had read differently. One judge, recorded once.
+
 	`ALTER TABLE calls ADD COLUMN IF NOT EXISTS adhoc bigint`,
-	// The junit classname of a result row: the evidence gate joins a
-	// row to its stored evidence by (name, classname).
+
 	`ALTER TABLE results ADD COLUMN IF NOT EXISTS classname TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE results ADD COLUMN IF NOT EXISTS seconds double precision`,
-	// The member whose hand a judgement is, from the control plane
-	// (hands.go); NULL for every judgement of ammit's own and every hand
-	// that named nobody.
+
 	`ALTER TABLE judgements ADD COLUMN IF NOT EXISTS member TEXT`,
 	`ALTER TABLE judgements ADD COLUMN IF NOT EXISTS member_name TEXT`,
 	`ALTER TABLE judgements ADD COLUMN IF NOT EXISTS via TEXT`,
 }
 
 func migrate() error {
-	// The sealed build's embedded store makes the same tables in SQLite
-	// (adapters/statestore): no advisory lock, no functions, no partitions.
+
 	if statestore.Embedded {
 		return statestore.Migrate(db.DB, compatSchema, schema, watchdogSchema, actionsSchema,
 			kbSchema, kbDocsSchema, searchSchema, strings.Join(columnAdds, ";\n"))
@@ -127,7 +91,7 @@ func migrate() error {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	const lockKey = 0x616d6d6974 // "ammit"
+	const lockKey = 0x616d6d6974
 	if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, lockKey); err != nil {
 		return err
 	}
@@ -145,10 +109,7 @@ func migrate() error {
 			return fmt.Errorf("could not make the %s: %w", ddl.name, err)
 		}
 	}
-	// Columns added to a table that already exists. CREATE TABLE IF NOT EXISTS
-	// does nothing to a database that has the table, so a new column arrives
-	// only this way, and IF NOT EXISTS makes every start but the first a
-	// no-op rather than an error to ignore.
+
 	for _, add := range columnAdds {
 		if _, err := conn.ExecContext(ctx, add); err != nil {
 			return fmt.Errorf("%s: %w", add, err)
@@ -171,13 +132,11 @@ func migrate() error {
 	return ensurePartitions(ctx, time.Now())
 }
 
-// The months that have a table, so the tick asks the catalog once a month.
 var (
 	partMu   sync.Mutex
 	partMade = map[string]bool{}
 )
 
-// monthOf is the UTC month an instant falls in: its table's name and bounds.
 func monthOf(t time.Time) (string, float64, float64) {
 	t = t.UTC()
 	first := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
@@ -186,8 +145,6 @@ func monthOf(t time.Time) (string, float64, float64) {
 		float64(first.Unix()), float64(next.Unix())
 }
 
-// ensurePartitions makes the table for the month of t and for the month after,
-// so an event never waits on DDL and the default partition stays empty.
 func ensurePartitions(ctx context.Context, t time.Time) error {
 	if statestore.Embedded {
 		return nil
@@ -200,11 +157,6 @@ func ensurePartitions(ctx context.Context, t time.Time) error {
 	return nil
 }
 
-// ensurePartition makes one month's table if it is not there. It is made
-// beside the events table and attached to it, after moving into it anything the
-// default partition caught for that month - CREATE ... PARTITION OF would
-// refuse while such a row exists, and an event dated a month ahead is one a
-// client is allowed to send.
 func ensurePartition(ctx context.Context, month time.Time) error {
 	partition, from, until := monthOf(month)
 	partMu.Lock()

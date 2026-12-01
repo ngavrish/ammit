@@ -1,17 +1,3 @@
-// Package ammit reports what a long-running pipeline is doing, so something
-// outside it can judge.
-//
-// Every send is fire-and-forget on its own goroutine: a watchdog that can slow
-// down or stop the pipeline it watches is not a watchdog. Standard library only.
-//
-//	run := ammit.NewRun("APF-1934", nil)
-//	phase := run.Phase("implementing")
-//	s := run.Session("implement", "req-3", "sonnet")
-//	s.Turn("")
-//	s.Spend(0.42, 120000, 3400)
-//	s.End(nil)
-//	phase.End(nil)
-//	run.Finish("PASS", "31 scenarios, 0 failures")
 package ammit
 
 import (
@@ -39,11 +25,8 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-// Endpoint points the client somewhere other than AMMIT_URL.
 func Endpoint(url string) { endpoint = url }
 
-// Send reports one fact. It never blocks and never returns an error: reporting
-// must not be the reason a run is slower or stops.
 func Send(kind string, fields map[string]any) {
 	if !enabled {
 		return
@@ -79,8 +62,6 @@ func encode(kind string, fields map[string]any) []byte {
 	return encoded
 }
 
-// SendAndWait is Send for the events whose loss leaves a shape behind: the ones
-// that close a span. Everything else is fire-and-forget on purpose.
 func SendAndWait(kind string, fields map[string]any) {
 	if !enabled {
 		return
@@ -103,7 +84,6 @@ func id() string {
 	return hex.EncodeToString(random)
 }
 
-// Run is one unit of work the outside world cares about — a ticket, a job.
 type Run struct {
 	ID    string
 	Name  string
@@ -122,27 +102,10 @@ func (r *Run) Finish(verdict, summary string) {
 		"seconds": time.Since(r.t0).Seconds()})
 }
 
-// Adopt joins a run somebody else opened, instead of starting another one.
-//
-// The work does not always begin where the reporting does. One service kicks a
-// ticket off and deploys an environment for minutes before a second service is
-// even dispatched to do the thinking; if each mints its own id, one piece of
-// work becomes two runs, neither of which is the whole thing, and a limit on
-// "the run" applies to half of it. Whoever starts the work opens the id and
-// hands it over — through a shared file, a queue message, an environment
-// variable, whatever the two already have between them.
 func Adopt(id, name string) *Run {
 	return &Run{ID: id, Name: name, t0: time.Now()}
 }
 
-// StepSpan is one unit of work that is not a conversation with a model: a
-// deploy, a build, a migration, a test module.
-//
-// It exists because these are the steps that go quiet. A phase full of model
-// calls reports itself for free — thousands of events. A phase that is one
-// command sends nothing between its start and its end, and from outside that is
-// indistinguishable from a process that died, because it is the same thing: no
-// events. Report the start, a line a minute while it runs, and the end.
 type StepSpan struct {
 	run     *Run
 	name    string
@@ -150,9 +113,6 @@ type StepSpan struct {
 	started time.Time
 }
 
-// Step opens a unit of work. `kind` is what sort it is — "deploy", "module",
-// "gate" — and the server looks up timeouts.<kind> under that name, so a
-// pipeline can bound its own units without this library knowing what they are.
 func (r *Run) Step(name, kind string) *StepSpan {
 	span := &StepSpan{run: r, name: name, kind: kind, started: time.Now()}
 	Send("item_start", map[string]any{"run": r.ID, "item": name, "session": name,
@@ -160,20 +120,11 @@ func (r *Run) Step(name, kind string) *StepSpan {
 	return span
 }
 
-// Log says the step is still going, and what it is doing. Once a minute is
-// enough: it is not for the log, it is for the difference between working and
-// wedged, which nothing else can tell.
 func (s *StepSpan) Log(text string) {
 	Send("log", map[string]any{"run": s.run.ID, "item": s.name, "session": s.name,
 		"phase": s.name, "level": "tool", "text": text})
 }
 
-// End closes the step with how long it took and whether it worked.
-//
-// Sent and waited for, unlike everything else here. A step that opens and never
-// closes reads, to anything watching, as a step still running — for ever — and a
-// short-lived process that fires this into a goroutine and then exits kills the
-// goroutine before it sends anything.
 func (s *StepSpan) End(err error) {
 	fields := map[string]any{"run": s.run.ID, "item": s.name, "session": s.name,
 		"itemkind": s.kind, "phase": s.name, "ok": err == nil,
@@ -188,7 +139,6 @@ func (r *Run) Note(text string) {
 	Send("note", map[string]any{"run": r.ID, "text": text})
 }
 
-// PhaseSpan is a named stretch of a run.
 type PhaseSpan struct {
 	run  *Run
 	name string
@@ -207,10 +157,6 @@ func (p *PhaseSpan) End(err error) {
 	p.run.phase = ""
 }
 
-// SessionSpan is one conversation with a model, or one long tool call.
-//
-// Turn is the heartbeat the server watches: a session that stops calling it is
-// waiting on something that is not coming back.
 type SessionSpan struct {
 	run               *Run
 	ID, Agent, Branch string

@@ -21,31 +21,10 @@ import (
 	"github.com/ngavrish/ammit/adapters/statestore"
 )
 
-// The record lives in Postgres.
-//
-// It lived in one SQLite file for its first year, and the file reached
-// fourteen gigabytes with a single writer lock in front of every event the
-// pipeline sent: an archive pass or a long chart query held that lock and the
-// runs' records queued behind it. Postgres takes the writes and the readers
-// apart, and the events table is cut by month so a year of history is a set of
-// tables nobody has to scan to answer a question about today.
-//
-// Every query in this service was written for SQLite, with ? placeholders.
-// They stay written that way: DB and Tx below turn ? (and SQLite's numbered
-// ?1, ?2) into $1, $2 on the way to the driver, outside quoted strings, and
-// that is the only translation done at run time. Everything else that differs
-// between the two dialects is rewritten in the query itself, where a reader
-// can see it.
-
-// DB is the pool, with placeholders translated.
 type DB struct{ *sql.DB }
 
-// Tx is a transaction on it, with the same translation.
 type Tx struct{ *sql.Tx }
 
-// The calls without a context are the ones this service always made, passed
-// through as they were: whether a caller ought to hand down its request's
-// context is a question about the caller, and the baseline counts it there.
 func (d *DB) Exec(q string, args ...any) (sql.Result, error) {
 	return d.DB.Exec(rebind(q), clean(args)...) //nolint:noctx // the callers' choice, as before
 }
@@ -98,12 +77,8 @@ func (t *Tx) QueryRowContext(ctx context.Context, q string, args ...any) *sql.Ro
 	return t.Tx.QueryRowContext(ctx, rebind(q), clean(args)...)
 }
 
-// rebind turns SQLite's placeholders into Postgres's: each bare ? is the next
-// $n, and ?N is $N. Quoted strings, quoted identifiers and comments are copied
-// as they are, so a '?' inside a literal stays a question mark.
 func rebind(q string) string {
-	// The sealed build keeps the record in its embedded store, which reads
-	// SQLite (adapters/statestore); a SaaS build goes on to Postgres below.
+
 	if statestore.Embedded {
 		return statestore.Translate(q)
 	}
@@ -120,7 +95,7 @@ func rebind(q string) string {
 			quoteEnd := pos + 1
 			for quoteEnd < len(q) {
 				if q[quoteEnd] == char {
-					if quoteEnd+1 < len(q) && q[quoteEnd+1] == char { // '' or "" inside the quotes
+					if quoteEnd+1 < len(q) && q[quoteEnd+1] == char {
 						quoteEnd += 2
 						continue
 					}
@@ -160,9 +135,6 @@ func rebind(q string) string {
 	return b.String()
 }
 
-// clean keeps a NUL out of every text argument. SQLite stored one; Postgres
-// refuses the whole statement ("invalid byte sequence for encoding UTF8:
-// 0x00"), and an event refused for one invisible character is an event lost.
 func clean(args []any) []any {
 	for index, arg := range args {
 		if str, ok := arg.(string); ok && strings.IndexByte(str, 0) >= 0 {
@@ -172,8 +144,6 @@ func clean(args []any) []any {
 	return args
 }
 
-// noNUL is clean for a value about to become JSON: jsonb refuses \u0000 the
-// same way text refuses the byte.
 func noNUL(v any) any {
 	switch typed := v.(type) {
 	case string:
@@ -200,16 +170,6 @@ func noNUL(v any) any {
 	return v
 }
 
-// sqlCell is one value of a free-form result as SQLite would have handed it over,
-// so /query, the charts and every listing answer with the same JSON they did:
-//
-//   - numeric (sum and avg of integers, round of a numeric) is a number, not
-//     the string the driver carries it in;
-//   - a boolean (a comparison in a select list) is 1 or 0;
-//   - jsonb is json_extract's answer: a scalar is itself (true is 1), and an
-//     object or array is its text, compact and with its keys in the order Go
-//     wrote them - which is the text the event was stored as;
-//   - bytes are a string, as rows() always made them.
 func sqlCell(v any, dbType string) any {
 	switch dbType {
 	case "NUMERIC":
@@ -290,7 +250,6 @@ func jsonCell(raw []byte) any {
 	return string(encoded)
 }
 
-// scanCells reads one row of any shape through cell.
 func scanCells(rows *sql.Rows, types []string) ([]any, error) {
 	cells := make([]any, len(types))
 	holders := make([]any, len(types))
@@ -318,27 +277,13 @@ func columnTypes(rows *sql.Rows) []string {
 	return types
 }
 
-// pgConfig is where the database is and who this service is there: AMMIT_DSN
-// without a password, and the password from Vault, the one instance of every
-// secret on this machine - the same sut/ store, the same token and the same
-// KEY=value content every other service reads through vault-env.
-//
-//	AMMIT_DSN              postgres://ammit@postgres:5432/ammit?sslmode=disable
-//	VAULT_ADDR             http://vault:8200
-//	SUT_VAULT_TOKEN        the stack's read token
-//	AMMIT_PG_VAULT         the sut path, e.g. ammit/postgres.env
-//	AMMIT_PG_VAULT_KEY     the line in it (default POSTGRES_PASSWORD)
-//
-// A DSN that carries a password is refused rather than used: a password in an
-// environment variable is a password in `docker inspect`, in every crash dump
-// and in the compose file that set it.
 func pgConfig(dsn string) (*pgx.ConnConfig, error) {
 	if dsn == "" {
 		return nil, errors.New("AMMIT_DSN is not set: ammit keeps its record in Postgres")
 	}
 	pgConf, err := pgx.ParseConfig(dsn)
 	if err != nil {
-		// The parser's message can quote the string it was given.
+
 		return nil, errors.New("AMMIT_DSN is not a Postgres connection string")
 	}
 	if pgConf.Password != "" {
@@ -349,8 +294,7 @@ func pgConfig(dsn string) (*pgx.ConnConfig, error) {
 		vaultKey := env("AMMIT_PG_VAULT_KEY", "POSTGRES_PASSWORD")
 		var pw string
 		var verr error
-		// Vault may be coming up beside this container; give it a minute
-		// before calling it absent.
+
 		for try := 0; try < 30; try++ {
 			if pw, verr = vaultValue(path, vaultKey); verr == nil {
 				break
@@ -372,8 +316,6 @@ func pgConfig(dsn string) (*pgx.ConnConfig, error) {
 	return pgConf, nil
 }
 
-// dbLabel is where the record is, for /health and the log: host, port and
-// database, and never a credential.
 func dbLabel(dsn string) string {
 	if statestore.Embedded {
 		return statestore.Label()
@@ -385,8 +327,6 @@ func dbLabel(dsn string) string {
 	return fmt.Sprintf("postgres://%s:%d/%s", pgConf.Host, pgConf.Port, pgConf.Database)
 }
 
-// vaultValue reads one KEY=value line of a sut/ secret, the way vault-env
-// does. The value is returned and never logged.
 func vaultValue(path, key string) (string, error) {
 	addr, token := os.Getenv("VAULT_ADDR"), os.Getenv("SUT_VAULT_TOKEN")
 	if addr == "" || token == "" {
@@ -429,10 +369,6 @@ func vaultValue(path, key string) (string, error) {
 	return "", fmt.Errorf("the Vault secret sut/%s has no %s line", path, key)
 }
 
-// openPools opens the writer's pool and the reader's. The reader is the same
-// database with every transaction read-only: /query and the charts run SQL a
-// caller wrote, and the database refusing a write is the only refusal that
-// holds however the statement is spelled.
 func openPools(dsn string) (*DB, *DB, error) {
 	if statestore.Embedded {
 		writer, reader, err := statestore.Open(strings.TrimSuffix(env("AMMIT_DATA", "/data"), "/"))
@@ -469,8 +405,6 @@ func openPools(dsn string) (*DB, *DB, error) {
 	return &DB{writer}, &DB{reader}, nil
 }
 
-// readOnly runs one caller's query in a read-only transaction of its own, so
-// nothing the query does to its session (a set_config, a SET) outlives it.
 func readOnly(ctx context.Context, q string, each func(*sql.Rows) error) error {
 	txn, err := readDB.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {

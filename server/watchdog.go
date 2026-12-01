@@ -15,51 +15,6 @@ import (
 	"time"
 )
 
-// The watchdog that does not let a run stay dropped.
-//
-// Every rule in judge.go ends a run or warns about one, and then nothing: a
-// run closed as stillborn, a gate still red after its repair laps, a run
-// killed by a limit or one that sat waiting on a person - each waited for
-// somebody to read the record, fix the cause, merge, deploy and start the
-// ticket again from where it stopped. On 9 October APF-2327 dropped eleven
-// times in one day, funcreqrules twice in a row on the same contradiction, and
-// every restart was a person doing the same five things by hand.
-//
-// So a drop is a fact this service records and then answers, in a loop:
-//
-//	detected  the run ended or stalled not green; the cause and the evidence
-//	          lines are written down as a `watchdog` event and a judgement
-//	fixing    a fix run is queued (watchdog.fix_mode) with the evidence; its
-//	          job is a PR on branch watchdog/<run8>-<cycle>
-//	ci        the PR exists; its checks are read until they are green
-//	merging   checks green: commands.watchdog_merge, until GitHub says MERGED
-//	deploying merged: a deploy that reported success after the merge
-//	resumed   deployed: the ticket is queued with rerun=resume from the phase
-//	          that dropped, behind any live run (queue.parallel)
-//	done      the resumed run ended green
-//
-// A resumed run that drops again starts the next cycle of the same chain, and
-// a cycle that fails on the way (red CI, a PR closed) is a cycle spent. A
-// chain has no cap on cycles; what bounds it is that a cycle is opened only on
-// new evidence:
-//
-//   - a drop no code change answers (stillborn, the process gone, the runner's
-//     stream broken) is resumed with no cycle at all (transientDrop);
-//   - a cycle whose fix made nothing (no PR) has its dropped run resumed, not
-//     a second fix run on the same record; if that resume drops the same way,
-//     no cycle is opened and a person is told (sameAsFixless, haltChain);
-//   - a merged fix with no deploy past timeouts.watchdog_deploy resumes the
-//     run when it changes only what the stack reads live (liveOnly), and
-//     otherwise waits in its one cycle for the deploy, with no next cycle.
-//
-// Every decision reads evidence - the run's row, its events, its judgements,
-// the queue, the deploy record, and what GitHub says about a PR - and never
-// what an agent wrote. The fix run's own words are not read at all: a PR on
-// the branch exists or it does not, and its checks are green or they are not.
-//
-// State lives in the database, so a restart of this service picks every cycle
-// up where it was and announces nothing twice.
-
 const watchdogSchema = `
 CREATE TABLE IF NOT EXISTS watchdog_drops (
     run      TEXT PRIMARY KEY,   -- the run that dropped
@@ -93,62 +48,43 @@ CREATE TABLE IF NOT EXISTS watchdog_cycles (
 CREATE INDEX IF NOT EXISTS watchdog_cycles_root ON watchdog_cycles (root, cycle);
 CREATE TABLE IF NOT EXISTS watchdog_meta (name TEXT PRIMARY KEY, value double precision);`
 
-// The states a cycle can be in. The first five move; the rest are where a
-// cycle ends.
 const (
 	wdFixing    = "fixing"
 	wdCI        = "ci"
 	wdMerging   = "merging"
 	wdDeploying = "deploying"
 	wdResumed   = "resumed"
-	wdDone      = "done"      // the resumed run ended green
-	wdAgain     = "dropped"   // the resumed run dropped: the next cycle answers it
-	wdFailed    = "failed"    // the cycle did not get to a resume
-	wdLeft      = "left"      // the resumed run ended in a way that is not a drop
-	wdExhausted = "exhausted" // loops.laps_watchdog reached: announced, not taken
+	wdDone      = "done"
+	wdAgain     = "dropped"
+	wdFailed    = "failed"
+	wdLeft      = "left"
+	wdExhausted = "exhausted"
 )
 
 var wdMoving = []string{wdFixing, wdCI, wdMerging, wdDeploying, wdResumed}
 
-// When commands.watchdog_merge was last asked for a PR, and how long a cycle
-// in merging waits before asking again for one that is still open and green.
-// Only watchdogTick touches the map, from the one main loop.
 var wdMergeAsked = map[string]float64{}
 
 const wdMergeEvery = 300.0
 
-// Verdicts that are not a drop. SKIPPED is a run that found its ticket
-// already being run by another: the ticket is not dropped, it is busy.
 var wdNotDropped = map[string]bool{
 	"GREEN": true, "OK": true, "PASS": true, "PASSED": true, "SKIPPED": true,
-	// PARTIAL: every red explained, some cases have no data on the stand -
-	// the run published. 2026-11-12: APF-3313's 5c57687c published PARTIAL
-	// and was answered as a drop, the keeper resuming it a second later.
+
 	"PARTIAL": true,
 }
 
-// wdGreen is what a resumed run must end as for its cycle to be done.
 var wdGreen = map[string]bool{"GREEN": true, "OK": true, "PASS": true, "PASSED": true}
 
-// What counts as a run getting on with it. A heartbeat is the process
-// looping, a note is a line said on a timer ("waiting for approval (40m)"),
-// a log line can be a polling loop: none of those is work, and a run whose
-// newest event of these kinds is old is waiting, whatever else it says.
 var wdProgress = []string{"phase_start", "phase_end", "gate", "turn", "call",
 	"item_start", "item_end", "session_start", "session_end", "request_end",
 	"spend", "suite", "heal_lap", "rule_verdict"}
 
 func wdNow() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 
-// watchdogCap is loops.laps_watchdog: cycles per chain. Absent or zero, the
-// watchdog is off, like every limit here whose zero is a decision.
 func watchdogCap(conf Config) (float64, bool) {
 	return conf.num("loops", lapsPrefix+"watchdog")
 }
 
-// ---- detection -----------------------------------------------------------
-
-// flowPhase is one phase of the flow a run executed, as its `flow` event said.
 type flowPhase struct {
 	ID         string   `json:"id"`
 	Agents     []string `json:"agents"`
@@ -159,15 +95,12 @@ type flowPhase struct {
 
 type phaseRecord struct {
 	starts, ends int
-	verdicts     map[string]string // branch -> last gate verdict
-	failed       bool              // a phase_end said failed, or carried an error
+	verdicts     map[string]string
+	failed       bool
 	lastText     string
 	lastError    string
 }
 
-// verdict is the phase's gate as a whole: red if any branch is red, blocked
-// if any is blocked, green if every judged branch is green, "" when no gate
-// judged it.
 func (p *phaseRecord) verdict() string {
 	if p == nil || len(p.verdicts) == 0 {
 		return ""
@@ -194,7 +127,6 @@ func (p *phaseRecord) succeeded() bool {
 	return p.ends >= p.starts && !p.failed
 }
 
-// runFacts is everything the record holds that a drop is judged on.
 type runFacts struct {
 	run, name, mode, verdict, summary string
 	started, finished                 float64
@@ -206,16 +138,11 @@ type runFacts struct {
 	replayFrom                        string
 	replayKnown                       bool
 	judgements                        []judgementFact
-	// When later runs of the same ticket started. Which of them count is a
-	// question of when the drop is read: seenAt.
+
 	newer []float64
-	// When the drop is read. Live that is now; over history it is a tick after
-	// the run finished, so a person's rerun an hour later does not hide a drop
-	// the watchdog would have answered at the time. Zero is now.
+
 	seenAt float64
-	// Whether the pipeline ever opened this run. A row with no run_start was
-	// made by a stray event landing after its run had gone (store() gives any
-	// event a row), and its name is its id: nothing there ever ran.
+
 	runStart bool
 }
 
@@ -293,14 +220,13 @@ func readRunFacts(run string) (*runFacts, error) {
 				record.verdicts[branch] = strings.ToLower(verdict)
 			}
 		}
-		_ = eventRows.Err() // a cut-off read is the shorter answer it always was
+		_ = eventRows.Err()
 		closeRows(eventRows)
 	}
 	facts.judgements = judgementsOf(run)
 	return facts, nil
 }
 
-// laterStarts is when every later run of the ticket started. Under mu.
 func laterStarts(name, run string, after float64) []float64 {
 	startRows, err := db.Query(`SELECT started FROM runs WHERE name=? AND run<>? AND started > ?`,
 		name, run, after)
@@ -315,11 +241,10 @@ func laterStarts(name, run string, after float64) []float64 {
 			out = append(out, at)
 		}
 	}
-	_ = startRows.Err() // a cut-off read is the shorter answer it always was
+	_ = startRows.Err()
 	return out
 }
 
-// judgementsOf is every judgement written about a run. Under mu.
 func judgementsOf(run string) []judgementFact {
 	judgementRows, err := db.Query(`SELECT scope, rule, action, coalesce(subject,''),
 	                         coalesce(threshold,0), coalesce(observed,0)
@@ -335,11 +260,10 @@ func judgementsOf(run string) []judgementFact {
 			out = append(out, j)
 		}
 	}
-	_ = judgementRows.Err() // a cut-off read is the shorter answer it always was
+	_ = judgementRows.Err()
 	return out
 }
 
-// truthy and falsy read a JSON boolean or number the way the runner sends it.
 func truthy(v any) bool {
 	switch typed := v.(type) {
 	case bool:
@@ -364,7 +288,6 @@ func falsy(v any) bool {
 	return false
 }
 
-// runnablePhases are the phases the runner executes: the ones with an agent.
 func runnablePhases(phases []flowPhase) []flowPhase {
 	var out []flowPhase
 	for _, phase := range phases {
@@ -375,10 +298,6 @@ func runnablePhases(phases []flowPhase) []flowPhase {
 	return out
 }
 
-// forwardPhase says whether the flow reaches phase i by getting on with it,
-// rather than by failing: a repair runs only on red (or on requested changes)
-// and loops back to an earlier gate. The same reading as the orchestrator's
-// resume.go, so the phase named here is one its resume accepts.
 func forwardPhase(phases []flowPhase, i int) bool {
 	for _, cond := range strings.Fields(strings.ToLower(phases[i].OnlyIf)) {
 		if cond == "red" || cond == "changes" {
@@ -393,32 +312,12 @@ func forwardPhase(phases []flowPhase, i int) bool {
 	return true
 }
 
-// resumeFrom is the phase a resume of this run starts at: the first forward
-// phase that did not get through. Finished work is never redone - a phase
-// before the frontier that started and ended is done, and a phase the run
-// inherited from the run it replayed is done too. "" when the record cannot
-// say (no flow event): the orchestrator's own resume decides then.
-//
-// A run that got through every phase and still dropped is resumed from a
-// phase too, never from nothing: the orchestrator refuses a resume with
-// nothing left to do (resume.go planResume, "name the phase to go again
-// from"). 65a6d56e (APF-3296) went through all 42 phases and ended UNKNOWN
-// on a push publish had refused; its drop was recorded with no phase, cycle
-// 1's resume was refused at the start, and the cycle waited out
-// timeouts.watchdog_start for a run that could never come.
 func resumeFrom(f *runFacts) string {
 	frontier := frontierFrom(f)
 	if frontier == "" {
 		frontier = redoFrom(f)
 	}
-	// A fan-out carries a branch whose repairs ran out and goes on without
-	// it, so the frontier can be the last phase of a run whose real drop is a
-	// gate halfway up: "the scenarios that ran passed, but a repair loop ran
-	// out of attempts in claim-2". The earliest forward gate still red or
-	// blocked on a fan-out branch is where the work was dropped, when it comes
-	// before the frontier's answer. Only a branch: a run-wide gate the flow
-	// went past red was answered by its own repair (env blocked, envd green)
-	// and is the orchestrator's frontier to judge, not this.
+
 	phases := runnablePhases(f.phases)
 	for index, phase := range phases {
 		if phase.ID == frontier {
@@ -427,13 +326,7 @@ func resumeFrom(f *runFacts) string {
 		if !forwardPhase(phases, index) {
 			continue
 		}
-		// A branch red the run carried on past - a phase of the whole run
-		// after the fan-out started - was answered there (the red attribution,
-		// the report): it is the run's account, not dropped work. APF-3313
-		// (2026-11-09): claims 1, 3 and 6 were red at branchrun on rows UAT
-		// cannot verify, run 6020504d went on through redgate and reporting
-		// and dropped at the fold, and this sent the ticket back to branchrun
-		// to be red on the same rows again - every drop after branchrun would.
+
 		if carriedPast(f, phases, index, frontier) {
 			continue
 		}
@@ -448,8 +341,6 @@ func resumeFrom(f *runFacts) string {
 	return frontier
 }
 
-// carriedPast says the run started a phase of the whole run (no fan-out)
-// after fan-out phase i and before at: the fan-out was behind it.
 func carriedPast(f *runFacts, phases []flowPhase, i int, at string) bool {
 	if phases[i].FanoutOver == "" {
 		return false
@@ -465,8 +356,6 @@ func carriedPast(f *runFacts, phases []flowPhase, i int, at string) bool {
 	return false
 }
 
-// frontierFrom is the orchestrator's own reading of where a run stopped
-// (resume.go resumePoint), over this service's record.
 func frontierFrom(f *runFacts) string {
 	phases := runnablePhases(f.phases)
 	if len(phases) == 0 {
@@ -479,8 +368,7 @@ func frontierFrom(f *runFacts) string {
 		}
 	}
 	if frontier < 0 {
-		// Nothing started: a stillborn run, or one that waited before its
-		// first phase. A replay starts again where it was asked to.
+
 		if f.replayKnown && f.replayFrom != "" {
 			return f.replayFrom
 		}
@@ -506,9 +394,7 @@ func frontierFrom(f *runFacts) string {
 			continue
 		}
 		if record.ends < record.starts {
-			// A repair cut off mid-lap resumes at the gate it answers: the
-			// gate decides whether another lap is wanted, and starting the
-			// repair cold would repair what nobody has judged red yet.
+
 			if !forwardPhase(phases, index) && phase.LoopsTo != "" {
 				return phase.LoopsTo
 			}
@@ -526,11 +412,6 @@ func frontierFrom(f *runFacts) string {
 	return ""
 }
 
-// redoFrom is where a run that got through every phase goes again from: the
-// first forward phase of its own work that ended failed though the flow went
-// on past it, else the start of its own work - where its replay began, or
-// the flow's first phase. What a replay inherited was done by another run
-// and is not this drop's to redo. "" only when the flow is not on the record.
 func redoFrom(f *runFacts) string {
 	phases := runnablePhases(f.phases)
 	if len(phases) == 0 {
@@ -553,7 +434,6 @@ func redoFrom(f *runFacts) string {
 	return phases[start].ID
 }
 
-// repairOf is the repair phase that loops back to a gate, "" if none does.
 func repairOf(phases []flowPhase, gate string) string {
 	for index, phase := range phases {
 		if phase.LoopsTo == gate && !forwardPhase(phases, index) {
@@ -563,17 +443,11 @@ func repairOf(phases []flowPhase, gate string) string {
 	return ""
 }
 
-// dropFact is one drop, as recorded.
 type dropFact struct {
 	run, name, mode, phase, cause, verdict string
 	evidence                               []string
 }
 
-// classifyDrop decides whether a finished run dropped, and why. The second value
-// is why it is not a drop, when it is not one. Read off the record only: the
-// verdict, the judgements this service and the runner wrote, the gates, the
-// heartbeats. The summary is prose and is carried as evidence for the fix,
-// never weighed.
 func classifyDrop(f *runFacts, conf Config) (*dropFact, string) {
 	if f.open {
 		return nil, "still open"
@@ -581,12 +455,7 @@ func classifyDrop(f *runFacts, conf Config) (*dropFact, string) {
 	if wdNotDropped[f.verdict] {
 		return nil, "verdict " + f.verdict
 	}
-	// FAIL is the flow's verdict that every red is a confirmed product defect
-	// (red_attribution, the runner's _final_verdict): the ticket is done and
-	// the bugs are its result. Only a FAIL that says its own output is
-	// unverified, or that a repair loop ran out, is work left undone.
-	// 2026-10-27: APF-3239 ended FAIL (6 APF-3277, 2 new) and the watchdog
-	// opened a fix cycle on it.
+
 	if f.verdict == "FAIL" && !strings.Contains(f.summary, "unverified") &&
 		!strings.Contains(f.summary, "ran out") {
 		return nil, "verdict FAIL: every red a confirmed product defect"
@@ -597,16 +466,7 @@ func classifyDrop(f *runFacts, conf Config) (*dropFact, string) {
 	if how, byHand := stoppedByHand(f); byHand {
 		return nil, "stopped by a person (" + how + ")"
 	}
-	// A run on the host is not the stack's to fix: a fix run, a deploy and a
-	// resume all happen in the runner, which never ran it. 2026-10-12: the
-	// APF-2327 host run 28a6a227, closed by the session that owned it,
-	// queued WD-28a6a227-1 into the runner's only slot.
-	// A run on the host is answered too, since the host stand has its own
-	// orchestrator: the fix is a pull request on the stack's code, made in
-	// the runner like any other, and the resume goes to the host's
-	// orchestrator (queueResume, host_starter). Until 2026-10-27 host runs
-	// were skipped here, and every BLOCKED run of APF-3239 on the host stand
-	// sat unanswered until a person looked.
+
 	if !f.runStart && f.name == f.run {
 		return nil, "no run_start: a row made by a stray event, not a run"
 	}
@@ -623,24 +483,13 @@ func classifyDrop(f *runFacts, conf Config) (*dropFact, string) {
 		drop.evidence = append(drop.evidence, "dropped at phase "+drop.phase)
 	}
 	drop.cause = causeOf(f, conf, drop)
-	// BLOCKED with nothing red behind it - no limit, no gate, no crash - and
-	// every scenario that did not pass unverified for want of data on the
-	// stand: the flow did its job and the stand did not have the rows. No
-	// code fix puts data on a stand. 2026-11-13: APF-3313's 765c0c40 ended
-	// "62/73 scenarios passed, 11 unverified; no bug drafts" at foldgate and
-	// the watchdog spent 43 fix cycles on it, every one ending with no PR.
-	// The verdict's own ALERT (on_run_verdict) is what a person reads.
+
 	if drop.cause == "verdict:blocked" && dataGapsOnly(f.summary) {
 		return nil, "verdict BLOCKED on data gaps only (" + f.summary + "): no flow defect to fix"
 	}
 	return drop, ""
 }
 
-// dataGapsSummary is the runner's ending for a run whose only shortfall is
-// scenarios it could not verify: "62/73 scenarios passed, 11 unverified; no
-// bug drafts", "48/54 scenarios passed, 1 unverified, 5 no data on the
-// stand; no bug drafts". A failed scenario, a bug draft or a repair loop that
-// ran out is a different sentence and does not match.
 var dataGapsSummary = regexp.MustCompile(
 	`^\s*\d+/\d+ scenarios passed((, \d+ (unverified|no data on the stand))+); no bug drafts\.?\s*$`)
 
@@ -648,13 +497,8 @@ func dataGapsOnly(summary string) bool {
 	return dataGapsSummary.MatchString(summary)
 }
 
-// causeOf names the cause as an id and adds the lines that show it.
 func causeOf(f *runFacts, conf Config, d *dropFact) string {
-	// A limit that ended the run, by this service or by the runner: the
-	// latest one. A fan-out branch gives up and the run goes on, so the
-	// earliest give-up is a branch's, not the run's ending - 75061e39 stopped
-	// on bugsfix and was recorded as limit:loops.laps_implrulefix, claim-1's
-	// give-up two hours before, and its fix run was briefed on that.
+
 	for index := len(f.judgements) - 1; index >= 0; index-- {
 		judgement := f.judgements[index]
 		if judgement.scope == "hand" {
@@ -667,12 +511,7 @@ func causeOf(f *runFacts, conf Config, d *dropFact) string {
 			return "limit:" + judgement.rule
 		}
 	}
-	// Stillborn is a run nobody ended: no pulse, no phase, and no run_end from
-	// the pipeline, only this service's reaper closing the row. A run that
-	// ended itself before its first phase - the runner refusing it, with the
-	// reason in its summary - is that verdict, and resuming it with no fix
-	// meets the same refusal: APF-3502 e2d29dce and 4c87b28a (2026-11-20) were
-	// resumed twice into an engine tool that did not parse.
+
 	if f.heartbeats == 0 && len(f.rec) == 0 && !f.runEnd {
 		d.evidence = append(d.evidence, "no heartbeat and no phase ever started")
 		return "stillborn"
@@ -681,8 +520,7 @@ func causeOf(f *runFacts, conf Config, d *dropFact) string {
 		d.evidence = append(d.evidence, "no phase ever started; the pipeline ended the run itself")
 	}
 	if !f.runEnd {
-		// Nobody in the pipeline wrote the ending: this service closed the
-		// row because the process behind it was gone.
+
 		d.evidence = append(d.evidence, fmt.Sprintf(
 			"no run_end from the pipeline; %d heartbeat(s); closed by ammit as %s",
 			f.heartbeats, f.verdict))
@@ -734,10 +572,6 @@ func causeOf(f *runFacts, conf Config, d *dropFact) string {
 	return "verdict:" + strings.ToLower(orDash(f.verdict))
 }
 
-// waitingOn says whether an open run has made no progress for longer than it
-// may wait, and how long it has not. The limit is limits.wait_<phase> for the
-// phase it is in, limits.wait otherwise; neither set, nothing is judged.
-// Measured awake, like every age here.
 func waitingOn(run string, conf Config) (quiet, limit float64, rule, phase string, waiting bool) {
 	mu.Lock()
 	settleScan(db.QueryRow(`SELECT coalesce(phase,'') FROM events
@@ -773,13 +607,8 @@ func waitingOn(run string, conf Config) (quiet, limit float64, rule, phase strin
 	return quiet, limit, rule, phase, quiet > limit
 }
 
-// treeQueueNote is what the runner says, every runner.tree_wait_note_seconds,
-// while a run is queued behind another ticket for the one working tree:
-// "waiting for the working tree (65m) — APF-3499 has it".
 const treeQueueNote = "waiting for the working tree"
 
-// treeHolderOf is the ticket a tree-queue note names as holding the tree, or ""
-// when the note is not one or names nobody in particular ("another ticket").
 func treeHolderOf(text string) string {
 	if !strings.HasPrefix(text, treeQueueNote) {
 		return ""
@@ -796,23 +625,6 @@ func treeHolderOf(text string) string {
 	return holder
 }
 
-// queuedBehind says whether a quiet run is quiet because it is queued for the
-// working tree behind another open run that is itself making progress, and
-// names that run.
-//
-// One tree, one run in it at a time: the runner queues the second ticket behind
-// the first by design and bounds that queue itself at the holder's lease
-// (runner.tree_wait_slack_seconds -> TreeNeverFreed). Judging the queue against
-// limits.wait as if it were a hang stopped a run that was waiting its turn: run
-// 362a2ae2 (APF-3313) sat 65 minutes behind e9b2695c (APF-3499), which had a
-// phase_end, gate or call every few minutes the whole time and ended on its own
-// at 20:35, and was stopped at 3604s against limits.wait = 3600
-// (WD-66d7f44a-83).
-//
-// Nothing judged is lowered; the judgement moves to where the wait is. The
-// holder is judged by the same limit, and the moment it is quiet past its own,
-// finished, or not open at all, this answers false and the queued run is judged
-// on its own silence, which by then is already past the limit.
 func queuedBehind(run string, conf Config) (string, bool) {
 	mu.Lock()
 	var text string
@@ -823,14 +635,11 @@ func queuedBehind(run string, conf Config) (string, bool) {
 	                    ORDER BY at DESC LIMIT 1`,
 		run, treeQueueNote+"%").Scan(&text, &at)
 	mu.Unlock()
-	// A record that cannot be read is no reason to spare a quiet run.
+
 	if err != nil {
 		return "", false
 	}
-	// Queueing now, not a queue it left long ago: the runner says so every
-	// runner.tree_wait_note_seconds, so the newest note is within the limit.
-	// The run is quiet past that same limit, so a note this fresh is also
-	// newer than its last progress event.
+
 	limit, ok := conf.num("limits", "wait")
 	if !ok || limit <= 0 || wdNow()-at > limit {
 		return "", false
@@ -850,8 +659,6 @@ func queuedBehind(run string, conf Config) (string, bool) {
 	return "", false
 }
 
-// ---- the record ----------------------------------------------------------
-
 func wdMeta(name string) (float64, bool) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -862,11 +669,6 @@ func wdMeta(name string) (float64, bool) {
 	return v, true
 }
 
-// wdPutMeta writes name's value over the one before it. wdSetMeta keeps the
-// first value ever written - right for "said once" marks, wrong for a clock:
-// keep_at stayed at its first write (2026-10-27) and the keeper's every-600 s
-// throttle never held again; on 2026-11-24/25 it queued APF-3541's resume
-// every 20-30 s, 1750 times, each refused by the flow lock.
 func wdPutMeta(name string, v float64) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -880,8 +682,6 @@ func wdSetMeta(name string, v float64) {
 	logExec(db.Exec(`INSERT INTO watchdog_meta (name, value) VALUES (?,?) ON CONFLICT DO NOTHING`, name, v))
 }
 
-// wdSay writes the watchdog's own event, where the dashboard and /search read
-// every other one.
 func wdSay(run, phase, state, cause string, cycle int, limit float64, prs []string,
 	text string) {
 	sayEvent := event{"kind": "watchdog", "run": run, "phase": phase, "state": state,
@@ -899,8 +699,6 @@ func firstLine(s string) string {
 	return first
 }
 
-// recordDrop writes the drop down once. false when it was already there: a
-// restart, or a second tick, must not answer one drop twice.
 func recordDrop(d *dropFact, root string) bool {
 	evidenceJSON, _ := json.Marshal(d.evidence)
 	mu.Lock()
@@ -917,21 +715,6 @@ func recordDrop(d *dropFact, root string) bool {
 	return inserted > 0
 }
 
-// rootOf is the chain a drop belongs to: the root of the cycle whose resume
-// became this run, or the run itself. The queue row is the link - a resume is
-// queued, the queue row is tied to the run it turned into on run_start - so
-// the chain is read from what happened, not from a name. A resume the cycle
-// adopted rather than queued (replayOf) has no queue row of its own: it is
-// the cycle's resumed_run, and its drop belongs to the same chain.
-//
-// A resume no cycle queued - the keeper's, a fresh-budget one - is still the
-// run it continues (run_start tags.resolved.source_run), so it is followed
-// back to the nearest run already in a chain, and the root found is followed
-// back the same way. 2026-11-09: chain a725a3a8 of APF-3313 was exhausted at
-// d6e23ae9 (loops.laps_watchdog = 3); the keeper resumed d6e23ae9 twelve
-// milliseconds later as 68c13f03, whose drop had no cycle behind it, and it
-// opened chain 68c13f03 with three cycles of its own for the same verdict.
-// Bounded, so a loop in the record cannot hang the judge.
 func rootOf(run string) (string, int64) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -963,8 +746,6 @@ func rootOf(run string) (string, int64) {
 	return root, id
 }
 
-// cycleRootLocked is the root of the cycle whose resume became run, and that
-// cycle's id; the run itself and 0 when no cycle resumed into it. mu is held.
 func cycleRootLocked(run string) (string, int64) {
 	var root string
 	var id int64
@@ -1012,7 +793,7 @@ func wdCycles(where string, args ...any) []wdCycle {
 			out = append(out, c)
 		}
 	}
-	_ = cycleRows.Err() // a cut-off read is the shorter answer it always was
+	_ = cycleRows.Err()
 	return out
 }
 
@@ -1024,22 +805,18 @@ func wdUpdate(id int64, set string, args ...any) {
 	logExec(db.Exec(`UPDATE watchdog_cycles SET updated=?, `+set+` WHERE id=?`, args...))
 }
 
-// wdMove puts a cycle into a new state, with whatever else changed on the way.
 func wdMove(id int64, state, set string, args ...any) {
 	if set != "" {
 		set = ", " + set
 	}
 	wdUpdate(id, "state=?, entered=?"+set, append([]any{state, wdNow()}, args...)...)
-	// A cycle that ended lets go of its ticket (ticket_actions, actions.go).
+
 	switch state {
 	case wdDone, wdAgain, wdFailed, wdLeft:
 		closeCycleAction(id, state)
 	}
 }
 
-// spentCycles is how many cycles a chain has taken: every one that was
-// started, whatever became of it. The announcement of exhaustion is a row too
-// and is not a cycle.
 func spentCycles(root string) int {
 	mu.Lock()
 	defer mu.Unlock()
@@ -1065,18 +842,12 @@ func dropOfRun(run string) (*dropFact, bool) {
 	return drop, true
 }
 
-// ---- the loop ------------------------------------------------------------
-
-// watchdogTick is one round: find what dropped, answer it, move every cycle
-// that is under way one step on.
 func watchdogTick(conf Config) {
 	limit, ok := watchdogCap(conf)
 	if !ok {
 		return
 	}
-	// The watchdog answers drops from the moment it was first switched on,
-	// not the eleven months of history before it: those are the record, and
-	// resuming them now would be a stampede of runs nobody asked for.
+
 	since, known := wdMeta("enabled_at")
 	if !known {
 		since = wdNow()
@@ -1090,8 +861,7 @@ func watchdogTick(conf Config) {
 		}
 		drop, _ := classifyDrop(facts, conf)
 		if drop == nil {
-			// Not a drop, and never will be: the row is finished. A marker so
-			// it is not read again every tick.
+
 			mu.Lock()
 			logExec(db.Exec(`INSERT INTO watchdog_meta (name, value) VALUES (?,?) ON CONFLICT DO NOTHING`,
 				"seen:"+run, wdNow()))
@@ -1108,8 +878,6 @@ func watchdogTick(conf Config) {
 	}
 }
 
-// finishedSince is every run that ended after `since` and has not been read:
-// neither recorded as a drop nor marked as seen.
 func finishedSince(since float64) []string {
 	mu.Lock()
 	defer mu.Unlock()
@@ -1128,14 +896,10 @@ func finishedSince(since float64) []string {
 			out = append(out, r)
 		}
 	}
-	_ = runRows.Err() // a cut-off read is the shorter answer it always was
+	_ = runRows.Err()
 	return out
 }
 
-// watchWaiting turns a run that has stopped getting on with it into a drop:
-// on approval, on a lock nobody frees, on a background task that never
-// reports. The run is ended by actions.on_watchdog_wait (stop_run unless
-// written otherwise), so the resume that follows does not run beside it.
 func watchWaiting(conf Config, limit float64) {
 	fix := conf.str("watchdog", "fix_mode", "watchdogfix")
 	for _, open := range openRuns() {
@@ -1184,42 +948,26 @@ func watchWaiting(conf Config, limit float64) {
 	}
 }
 
-// answerDrop records a drop and starts the cycle that answers it, or says the
-// chain is out of cycles.
 func answerDrop(d *dropFact, conf Config, limit float64) {
 	root, parent := rootOf(d.run)
 	if !recordDrop(d, root) {
 		return
 	}
-	// A run stopped because every subscription account is spent is waiting,
-	// not broken: no code fix brings an allowance back sooner. 2026-10-28
-	// 10:24: f61665cb of APF-3122 stopped on a spent pool and WD-f61665cb-1
-	// started within a minute into the same refusal. The keeper resumes it
-	// once the first account is back (poolBack).
+
 	if back := poolBack(d.run); back > wdNow() {
 		wdSay(d.run, d.phase, "recorded", d.cause, spentCycles(root), limit, nil,
 			"every account is spent until "+time.Unix(int64(back), 0).Format("15:04")+
 				"; no fix is queued - the keeper resumes it then")
 		return
 	}
-	// A workspace that refuses this machine's network is not broken code: no
-	// fix brings the network back. 2026-11-01 00:00-01:30: the corporate VPN
-	// was off, Databricks answered every call with "ingress network policy",
-	// and APF-3469 and APF-3122 went through six watchdog cycles into the same
-	// refusal. Announced; the run is restarted once access answers again.
+
 	if networkRefused(d) {
 		wdSay(d.run, d.phase, "recorded", d.cause, spentCycles(root), limit, nil,
 			"the workspace refuses this machine's network (ingress network policy); "+
 				"no fix is queued - code does not change a network")
 		return
 	}
-	// A chain stopped by its ticket budget is not broken code, so no fix is
-	// queued: it continues from the phase it stopped in on a budget of its own
-	// (fresh_budget), the person's rule of 2026-10-31 - the hours a chain lost
-	// to the flow's bugs are not the ticket's. 2026-11-05: APF-1972 was closed
-	// over budget three times in a row, each resume within twenty seconds of
-	// its start, and this only recorded it. 2026-11-12: renewals have no cap -
-	// the person's rule: watchdogs are unlimited.
+
 	if d.cause == "limit:"+TicketBudgetRule {
 		queueID, holder := queueFreshResume(d)
 		if holder != nil {
@@ -1236,8 +984,7 @@ func answerDrop(d *dropFact, conf Config, limit float64) {
 	if parent != 0 {
 		wdMove(parent, wdAgain, "why=?", "the resumed run "+d.run+" dropped: "+d.cause)
 	}
-	// A drop no code change answers is resumed, not fixed (transientDrop),
-	// unless it is the resume of one such drop come back at the same phase.
+
 	if transientDrop(d) && !handsOff(conf) {
 		if source := sourceOf(d.run); resumedTransient(source, d) {
 			d.evidence = append(d.evidence, fmt.Sprintf(
@@ -1256,10 +1003,7 @@ func answerDrop(d *dropFact, conf Config, limit float64) {
 	judge("run", d.run, d.name, "watchdog.drop", limit, float64(spentCycles(root)),
 		"watchdog", d.cause+" at "+orDash(d.phase))
 	wdSay(d.run, d.phase, "detected", d.cause, spentCycles(root), limit, nil, evidenceText)
-	// watchdog.fix_mode "off": the drop is recorded and said, and no repair
-	// of the engine is queued. A client install runs the engine from images
-	// and has neither its source nor our repositories - a repair run there
-	// asked gh for our pull requests and could do nothing else.
+
 	if conf.str("watchdog", "fix_mode", "watchdogfix") == "off" {
 		wdSay(d.run, d.phase, "recorded", d.cause, spentCycles(root), limit, nil,
 			"engine repairs are off on this install (watchdog.fix_mode: off); the drop is reported, not repaired")
@@ -1268,7 +1012,6 @@ func answerDrop(d *dropFact, conf Config, limit float64) {
 	startCycle(d, root, conf, limit)
 }
 
-// handStopped is whether a person stopped the run (a hand judgement that stops).
 func handStopped(run string) bool {
 	if run == "" {
 		return false
@@ -1281,19 +1024,6 @@ func handStopped(run string) bool {
 	return byHand
 }
 
-// stoppedByHand says whether a person put the run down, and how the record
-// shows it. Two ways: a stop through /act, which is a judgement of scope
-// "hand"; or a run-level .cancel that none of ammit's judgements wrote - the
-// host orchestrator's POST /cancel called straight, or a bare touch. The
-// runner ends either one on "ammit stopped this run ..." (RunStopped), and
-// every stop ammit itself orders is a judgement row of this run (stops), so
-// that summary with no such row is a hand outside ammit.
-//
-// 2026-11-06: e4420a99 of APF-1972 (host stand) was stopped at 14:14:01 with
-// no stop judgement; the keeper queued its resume 3f7ba7eb at 14:14:21 and
-// the watchdog opened WD-e4420a99-1 on it as limit:loops.laps_branchheal. At
-// 14:16:08 the .cancel naming 3f7ba7eb was written again, still with no
-// judgement, and the watchdog answered with WD-e4420a99-2 as phase_failed.
 func stoppedByHand(f *runFacts) (string, bool) {
 	ours := false
 	for _, judgement := range f.judgements {
@@ -1311,23 +1041,18 @@ func stoppedByHand(f *runFacts) (string, bool) {
 	return "", false
 }
 
-// startCycle opens the next cycle of a chain on a drop. A chain has no cap on
-// cycles (2026-11-12, the person's rule: watchdogs are unlimited).
-// TicketBudgetRule is the limit that closes a ticket's whole chain of runs.
 const TicketBudgetRule = "timeouts.ticket"
 
 func startCycle(d *dropFact, root string, conf Config, limit float64) {
 	for _, cycle := range wdCycles(`root=? AND state IN ('`+strings.Join(wdMoving, "','")+`')`, root) {
-		// One cycle per chain at a time. A drop that arrives while one is
-		// moving is the moving one's business: it is recorded, not answered.
+
 		log.Printf("ammit: watchdog %s: cycle %d of %s is still %s", d.run, cycle.cycle, root, cycle.state)
 		return
 	}
 	cycleNumber := spentCycles(root) + 1
 	now := wdNow()
 	if handsOff(conf) {
-		// Recorded, not answered, and no cycle spent on it: the switch says
-		// hands off, and a cycle is a hand.
+
 		wdSay(d.run, d.phase, "recorded", d.cause, cycleNumber-1, limit, nil,
 			"[hands off] the drop is recorded and no fix was queued: actions.enforce is off")
 		return
@@ -1336,17 +1061,9 @@ func startCycle(d *dropFact, root string, conf Config, limit float64) {
 		awaitDeploy(d, root, merged, cycleNumber, now, limit)
 		return
 	}
-	// Only new evidence opens a cycle (sameAsFixless). The last cycle made no
-	// fix and this is the drop it answered, not yet resumed: resume it. Its
-	// resume dropped the same way: nothing new to fix, said once.
+
 	if last, same := sameAsFixless(root, d); same {
-		// A red gate whose repair named its cause is the same red on every
-		// resume: the code that refused is unchanged. Resuming it anyway is a
-		// run spent to learn nothing - APF-3253 (2026-11-18): datatrace red on
-		// "0 of 10 declared pipelines", two cycles made no fix, and the
-		// resume 9c3f0723 dropped on the same line four minutes later. Only a
-		// drop that may not recur (a crash, a stillborn start, a limit, a
-		// network outage) is resumed to see.
+
 		if last.state == wdFailed && last.run == d.run && deterministicDrop(d.cause) {
 			haltChain(last, d, conf, limit)
 			return
@@ -1376,19 +1093,10 @@ func startCycle(d *dropFact, root string, conf Config, limit float64) {
 	queueFix(id, d, root, cycleNumber, branch, conf, limit)
 }
 
-// deterministicDrop is a drop that recurs on the same code: a red gate, or a
-// verdict the run reached on its own. A crash, a stillborn start, a limit or
-// an outage may not.
 func deterministicDrop(cause string) bool {
 	return cause == "gate_red" || strings.HasPrefix(cause, "verdict:")
 }
 
-// openCycle writes the cycle, in the state it starts in, and its fix action on
-// the ticket as one insert: a ticket another action holds (a resume queued, a
-// stop closing) is that holder's, and no cycle is opened or spent on it. If
-// the holder's run drops, that drop is answered on its own. prs and mergedAt
-// are set on a cycle that starts past the fix (awaitDeploy) and null on one
-// that starts fixing.
 func openCycle(d *dropFact, root string, n int, state, branch string, prs sql.NullString,
 	mergedAt sql.NullFloat64, now float64) (int64, *ticketAction, error) {
 	mu.Lock()
@@ -1413,11 +1121,6 @@ func openCycle(d *dropFact, root string, n int, state, branch string, prs sql.Nu
 	return id, holder, err
 }
 
-// mergedAwaitingDeploy is the last cycle of the chain that merged a fix for
-// this same dropped run and then failed, when there is one: merged_at is set
-// the moment a cycle's PRs are merged, and the one way a cycle fails after
-// that is timeouts.watchdog_deploy. A cycle left for another reason - the
-// ticket started over, a fix stopped by hand - is not failed and is not this.
 func mergedAwaitingDeploy(root, run string) (wdCycle, bool) {
 	cycles := wdCycles(`root=? AND run=? AND state=? AND merged_at IS NOT NULL`, root, run, wdFailed)
 	for index := len(cycles) - 1; index >= 0; index-- {
@@ -1428,23 +1131,6 @@ func mergedAwaitingDeploy(root, run string) (wdCycle, bool) {
 	return wdCycle{}, false
 }
 
-// awaitDeploy opens the next cycle of a chain in deploying rather than
-// fixing: prev merged the fix for this very drop and ran out
-// timeouts.watchdog_deploy waiting for a deploy to carry it. There is nothing
-// for a fix run to write - the fix is on main - and what is missing is the
-// deploy, so this cycle waits for it as prev did, and resumes the run when it
-// reports success. The timeout counts from this cycle: counted from the
-// merge it would be over at once, and the chain would turn cycles in a tight
-// loop. A deploy that reported success between prev's end and now is read on
-// the next tick, and the run is resumed on it.
-//
-// 2026-11-13, chain 66d7f44a of APF-3313: cycle 4 merged agentic-v-model#1273
-// at 00:47 UTC, no deploy reported success within the hour (the stand's
-// deploy workflow was switched off by hand), and the cycle failed. Cycles 5
-// to 12 each queued a fix run for the same drop; each found the fix merged
-// and nothing to open a PR for, and failed within minutes into the next -
-// eight fix runs and their gate laps spent waiting for a deploy. Cycles 2
-// and 3 of the same chain had gone the same way after cycle 1's merge.
 func awaitDeploy(d *dropFact, root string, prev wdCycle, n int, now, limit float64) {
 	merged := prev.mergedAt.Float64
 	deployNote := "no deploy has reported success since"
@@ -1470,31 +1156,6 @@ func awaitDeploy(d *dropFact, root string, prev wdCycle, n int, now, limit float
 		strings.Join(prev.prs, " "), prev.cycle, deployNote, n))
 }
 
-// A fix cycle is opened on evidence, and only on new evidence.
-//
-// A cycle whose fix made nothing - no PR, so nothing merged - changed nothing
-// the dropped run runs on. Another fix run on the same drop reads the same
-// record and finds the same nothing: 2026-11-13, chain 66d7f44a of APF-3313
-// took 74 cycles, from cycle 48 on every one a fix run that ended BLOCKED with
-// "CAUSE: stand - the deploy workflow is disabled_manually" (a person's
-// decision, not a defect), the cycle failed "ended without a PR", and the next
-// one started at once on the same evidence - $0.86 a cycle, $41 in all. Not a
-// cap on cycles (#170: watchdogs are unlimited) but a rule on what a cycle is
-// opened on:
-//
-//   - the cycle that made no fix is answered by resuming its dropped run, not
-//     by another fix run: the run then passes, or drops with evidence of its
-//     own (newEvidence, startCycle);
-//   - a drop whose evidence is the same as that of the last cycle of its chain
-//     that made no fix opens no cycle: nothing has changed that a fix run
-//     could read differently. It is said once, as an ALERT, and left for a
-//     person (haltChain). A drop with any other phase, cause or evidence line
-//     opens a cycle as before.
-
-// dropKey is a drop with what differs on every run taken out: run ids,
-// hashes, counts and durations, the order of its gate lines, and the keeper's
-// own line on how it came to hand the drop over. Two drops with the same key
-// are the same drop as far as anything that reads the record can tell.
 var evidenceNoise = regexp.MustCompile(
 	`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[0-9a-f]{8,}\b|[0-9]+(\.[0-9]+)?`)
 
@@ -1511,10 +1172,6 @@ func dropKey(d *dropFact) string {
 	return d.cause + " @ " + orDash(d.phase) + "\n" + strings.Join(lines, "\n")
 }
 
-// sameAsFixless is the last cycle of the chain, and whether it made no fix
-// (no PR, nothing merged), ended (failed, or its resume dropped again), and
-// answered a drop with the same evidence as d. A cycle a person ended (left)
-// or one whose resume came back green is not this.
 func sameAsFixless(root string, d *dropFact) (wdCycle, bool) {
 	cycles := wdCycles(`root=? AND state<>?`, root, wdExhausted)
 	if len(cycles) == 0 {
@@ -1531,10 +1188,6 @@ func sameAsFixless(root string, d *dropFact) (wdCycle, bool) {
 	return last, dropKey(previous) == dropKey(d)
 }
 
-// resumeWithoutFix queues the dropped run to continue from where it stopped,
-// under a resume action of its own, with no fix cycle: what stopped it needs
-// no change to code, or the fix run found none to make. Said and judged; true
-// when the resume is queued or the ticket's holder has it.
 func resumeWithoutFix(d *dropFact, root string, limit float64, why string) bool {
 	if d.phase == "" {
 		if facts, err := readRunFacts(d.run); err == nil {
@@ -1558,10 +1211,6 @@ func resumeWithoutFix(d *dropFact, root string, limit float64, why string) bool 
 	return true
 }
 
-// haltChain says, once per drop, that the chain opens no cycle on it: the
-// last cycle made no fix and this drop is the same drop. An ALERT through
-// notify and a "halted" watchdog event where the dashboard reads it. The
-// ticket is free; a drop with new evidence, or a person's rerun, goes on.
 func haltChain(last wdCycle, d *dropFact, conf Config, limit float64) {
 	if _, halted := wdMeta("halted:" + d.run); halted {
 		return
@@ -1584,18 +1233,6 @@ func haltChain(last wdCycle, d *dropFact, conf Config, limit float64) {
 		act("notify", conf, ctx))
 }
 
-// A drop that no change to code answers: the run never got going (stillborn),
-// or the process behind it went away without an ending (crash, abandoned), or
-// the orchestrator lost the runner's event stream - an agent-runner restarted,
-// a deploy recreated it, ammit was down. Each is the stand's moment, not a
-// defect, and the run is resumed from where it stopped with no fix run.
-// 2026-11-13: APF-3313's 646aaa34 was stillborn ("no heartbeat in the 139s")
-// while the agent-runner restarted; cycle 73 sent a fix run after it, which
-// blamed the disabled deploy workflow, and cycle 74 another.
-//
-// Read off the record: the cause causeOf named, and the orchestrator's own
-// ending for a broken stream (services/orchestrator/process.go), which no
-// agent writes.
 const streamBroke = "the event stream to the agent-runner broke before the run"
 
 var transientCauses = map[string]bool{"stillborn": true, "crash": true, "abandoned": true}
@@ -1611,8 +1248,6 @@ func transientDrop(d *dropFact) bool {
 	return strings.HasPrefix(strings.TrimSpace(summary), streamBroke)
 }
 
-// sourceOf is the run a run continues (run_start tags.resolved.source_run),
-// or "".
 func sourceOf(run string) string {
 	mu.Lock()
 	defer mu.Unlock()
@@ -1622,10 +1257,6 @@ func sourceOf(run string) string {
 	return src
 }
 
-// resumedTransient is whether run's drop was itself answered as transient by
-// a resume (resumeTransient), at the same phase: the run that drops now is
-// that resume, and a stand's moment that comes back at the same place is not
-// a moment. Such a drop goes to a fix cycle like any other.
 func resumedTransient(src string, d *dropFact) bool {
 	if src == "" {
 		return false
@@ -1644,10 +1275,6 @@ func shortRun(run string) string {
 	return run
 }
 
-// queueFix puts the fix run in the queue, behind whatever is live: it is a
-// run like any other, through the same start command and the same
-// queue.parallel. Its task names the branch its PR must be on - that branch
-// is the only thing about it this service will look for afterwards.
 func queueFix(id int64, d *dropFact, root string, n int, branch string, conf Config, limit float64) {
 	fixKey := fmt.Sprintf("WD-%s-%d", shortRun(root), n)
 	task := fixTask(d, root, n, branch, conf)
@@ -1678,9 +1305,6 @@ func queueFix(id int64, d *dropFact, root string, n int, branch string, conf Con
 		fmt.Sprintf("fix run %s queued; its PR goes on branch %s", fixKey, branch))
 }
 
-// fixTask is what the fix run is told. No quote and no brace reaches it from
-// the record: it travels through a shell template, and a hole check that
-// reads {word} as a placeholder.
 func fixTask(d *dropFact, root string, n int, branch string, conf Config) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Watchdog fix, cycle %d of the chain that began with run %s.\n", n, root)
@@ -1707,11 +1331,6 @@ func fixTask(d *dropFact, root string, n int, branch string, conf Config) string
 	return strings.NewReplacer("'", "’", "{", "(", "}", ")").Replace(b.String())
 }
 
-// earlierFixes is every earlier cycle on the same ticket and phase, in any
-// chain: what was red, which PRs went in, and that the drop came back. A fix
-// run told only its own chain starts each time as if it were the first:
-// 2026-11-12, APF-3313 dropped at foldgate in three chains and every cycle
-// began from nothing.
 func earlierFixes(d *dropFact, root string) string {
 	cycles := wdCycles(`root<>? AND run IN (SELECT run FROM watchdog_drops WHERE name=? AND phase=?)
 	                    AND started > ?`, root, d.name, d.phase, wdNow()-7*86400)
@@ -1738,10 +1357,6 @@ func earlierFixes(d *dropFact, root string) string {
 	return b.String()
 }
 
-// ---- moving a cycle on ---------------------------------------------------
-
-// prView is one PR as `gh pr list --json url,state,mergedAt,mergeCommit,statusCheckRollup`
-// prints it.
 type prView struct {
 	URL         string `json:"url"`
 	State       string `json:"state"`
@@ -1756,20 +1371,12 @@ type prView struct {
 		StartedAt   string `json:"startedAt"`
 		CompletedAt string `json:"completedAt"`
 	} `json:"statusCheckRollup"`
-	// Present when commands.watchdog_pr asks for `files`; nil otherwise, and
-	// a PR whose files are not known is taken to need the deploy (liveOnly).
+
 	Files []struct {
 		Path string `json:"path"`
 	} `json:"files"`
 }
 
-// liveOnly is whether every merged PR of a cycle changes only paths the stack
-// reads live from its checkout, with no image to build: watchdog.live_paths,
-// "repo:prefix" pairs, default agentic-v-model:engine/ (the engine directory
-// is bind-mounted read-only into the runner, the orchestrator and the
-// gateway). Such a fix does not wait for a deploy; anything else - a service,
-// a Dockerfile, ammit itself, or a PR whose files the command did not list -
-// does. Read off the file list GitHub gives, never off what the fix said.
 func liveOnly(prs []prView, conf Config) bool {
 	if len(prs) == 0 {
 		return false
@@ -1802,8 +1409,6 @@ func liveOnly(prs []prView, conf Config) bool {
 	return true
 }
 
-// repoOfPR is the repository's name in a PR url:
-// https://github.com/ngavrish/agentic-v-model/pull/1273 -> agentic-v-model.
 func repoOfPR(url string) string {
 	segments := strings.Split(strings.TrimSuffix(url, "/"), "/")
 	for index := len(segments) - 1; index > 0; index-- {
@@ -1814,8 +1419,6 @@ func repoOfPR(url string) string {
 	return ""
 }
 
-// ownerRepoOfPR is "owner/name" in a PR url:
-// https://github.com/ngavrish/agentic-v-model/pull/1273 -> ngavrish/agentic-v-model.
 func ownerRepoOfPR(url string) string {
 	segments := strings.Split(strings.TrimSuffix(url, "/"), "/")
 	for index := len(segments) - 1; index > 1; index-- {
@@ -1826,14 +1429,6 @@ func ownerRepoOfPR(url string) string {
 	return ""
 }
 
-// defaultLiveCheck is commands.watchdog_live when limits.yml names none: in
-// the worker, every file the merge changed under a live path is compared, as
-// a git blob, with the same path where the stack mounts it (engine/x is
-// /engine/x): it is carried when it is the merge's blob, or the default
-// branch's now (a later merge changed the file again and the checkout was
-// pulled past both). A file the merge deleted is carried when it is absent.
-// Exit 0 is "the live tree carries the merge"; anything else, with the first
-// file that differs on stdout, is "not yet".
 const defaultLiveCheck = `docker exec {worker} python3 /engine/tools/stand_env.py --exec sh -c ` +
 	`'for f in {files}; do ` +
 	`want=$(gh api --hostname github.com "repos/{repo}/contents/$f?ref={merge}" --jq .sha 2>/dev/null) || want=; ` +
@@ -1842,15 +1437,6 @@ const defaultLiveCheck = `docker exec {worker} python3 /engine/tools/stand_env.p
 	`[ "$want" = "$have" ] || [ -n "$have" -a "$now" = "$have" ] || ` +
 	`{ echo "/$f is blob [$have], the merge has [$want]"; exit 1; }; done'`
 
-// liveCarries is "" when the stack's live tree holds every merged PR's
-// changes under watchdog.live_paths, else why not. liveOnly says a fix needs
-// no image; it does not say the checkout the stack mounts was moved to the
-// merge, and with no deploy nothing moves it but a pull by hand (chiron-actions
-// host/deploy-check.sh). Run 394ca4d9 was resumed onto a tree without
-// agentic-v-model#1284 and dropped on the very gate #1284 fixed (chain
-// 66d7f44a, cycle 75). commands.watchdog_live overrides defaultLiveCheck with
-// the same holes: {repo} owner/name, {merge} the merge commit, {files} the
-// changed paths, space-separated.
 func liveCarries(prs []prView, conf Config) string {
 	live := map[string][]string{}
 	for _, pair := range strings.Split(conf.str("watchdog", "live_paths", "agentic-v-model:engine/"), ",") {
@@ -1889,18 +1475,8 @@ func liveCarries(prs []prView, conf Config) string {
 	return ""
 }
 
-// ci is a PR's checks as one word: green, red or pending. No checks at all is
-// pending: a PR that nothing has checked is not a PR anything has proved.
-// ciRequired is false: see ci().
 const ciRequired = false
 
-// neverRan is a check run GitHub failed without running it: started and
-// completed within two seconds. On 2026-11-18/19 every Actions job of the
-// account failed that way ("recent account payments have failed"), every
-// watchdog PR read red, and right fixes (#1326, #1327) sat unmerged while
-// APF-3587 and APF-3578 stayed blocked. A job that never ran proved nothing
-// either way; the branch already passed the repository's pre-push checks
-// (the same lint CI runs) before it could be pushed.
 func neverRan(started, completed string) bool {
 	startedAt, errA := time.Parse(time.RFC3339, started)
 	completedAt, errB := time.Parse(time.RFC3339, completed)
@@ -1908,9 +1484,7 @@ func neverRan(started, completed string) bool {
 }
 
 func (p prView) ci() string {
-	// No CI gates a merge: the owner dropped GitHub CI (2026-11-19). A branch
-	// is pushed only through the repository's pre-push hook, which runs the
-	// same checks CI ran; what GitHub says about it does not hold a fix back.
+
 	if !ciRequired {
 		return "green"
 	}
@@ -1919,7 +1493,7 @@ func (p prView) ci() string {
 	}
 	pending := false
 	for _, check := range p.Checks {
-		if check.State != "" { // a commit status, not a check run
+		if check.State != "" {
 			switch strings.ToUpper(check.State) {
 			case "SUCCESS":
 			case "PENDING", "EXPECTED":
@@ -1947,15 +1521,10 @@ func (p prView) ci() string {
 	return "green"
 }
 
-// command runs a configured command and hands back everything it printed.
-// act() keeps 200 bytes of an answer for the judgement line; a PR listing is
-// data, and data cut at 200 bytes is not JSON.
 func command(name string, conf Config, ctx map[string]string) (string, error) {
 	return commandFrom(name, conf.str("commands", name, ""), conf, ctx)
 }
 
-// commandFrom is command with the template given: the one limits.yml names,
-// or the caller's default when it names none.
 func commandFrom(name, tmpl string, conf Config, ctx map[string]string) (string, error) {
 	if tmpl == "" {
 		return "", errors.New("no command named " + name)
@@ -1971,9 +1540,6 @@ func commandFrom(name, tmpl string, conf Config, ctx map[string]string) (string,
 	return string(stdout), err
 }
 
-// prsOn asks GitHub, through commands.watchdog_pr, for every PR on a branch.
-// The command may print one JSON array per repository; they are read one
-// after another.
 func prsOn(branch string, conf Config) ([]prView, error) {
 	ctx := map[string]string{"branch": branch}
 	for field, fieldValue := range conf["context"] {
@@ -2006,18 +1572,13 @@ func urlsOf(prs []prView) []string {
 	return urls
 }
 
-// over says whether a cycle has spent longer in its state than the named
-// timeout allows. No timeout set, never.
 func over(c wdCycle, conf Config, key string, since float64) bool {
 	limit, ok := conf.num("timeouts", key)
 	return ok && limit > 0 && wdNow()-since > limit
 }
 
 func stepCycle(c wdCycle, conf Config, limit float64) {
-	// A cycle whose resumed run finished an hour ago and that is still in
-	// 'resumed' was never stepped on: cycle 477 of APF-3313 sat so from
-	// 2026-11-08 10:52, and every tick took the ticket back for it
-	// (ticket_actions 12 ... 2410), so each later resume was filed as its own.
+
 	if c.state == wdResumed && c.resumedRun != "" {
 		var finished sql.NullFloat64
 		_ = db.QueryRow(`SELECT finished FROM runs WHERE run=?`, c.resumedRun).Scan(&finished)
@@ -2032,30 +1593,12 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 	if !ok {
 		return
 	}
-	// A moving cycle holds its ticket (ticket_actions): one opened before the
-	// table existed, or one whose action a stop took over, takes it back here
-	// once the ticket is free.
+
 	own, holder := holdCycle(c, drop.name)
 	if own == nil {
 		sayHeldOnce(fmt.Sprintf("watchdog cycle %d", c.id), drop.name, holder)
 	}
-	// The rule classifyDrop applies to a new drop holds for a chain already
-	// moving: a run on the host is not the stack's to fix, and a cycle of it
-	// ends here - its waiting fix run and resume withdrawn, no next cycle started, nothing
-	// merged and nothing resumed in a runner that never ran it. 2026-10-12:
-	// #91 stopped new host-run chains at 00:34, but the chain of APF-2327's
-	// host run 28a6a227, opened at 00:30, failed cycle 1 into cycle 2
-	// (WD-28a6a227-2) at 00:35 because this step never asked again.
 
-	// So does the other: a later run of the ticket supersedes the drop. A
-	// person who stops a run and starts its ticket over has answered it, and
-	// until this cycle queues a resume of its own, a fresh run of the ticket
-	// - started after the cycle, a replay of nothing - is that answer. The resume would land in the directory the new run is using -
-	// /runs/<name> is one per ticket. 2026-10-21: 03405ee1 (APF-3301) was
-	// stopped by a .cancel no judgement wrote, the drop was recorded at
-	// 22:17:02, and a fresh APF-3301 run b6c05e40 started at 22:17:05; the
-	// chain went on fixing, to merge and resume 03405ee1 on top of it.
-	// A replay of the dropped run is not this: the cycle follows it below.
 	switch c.state {
 	case wdFixing, wdCI, wdMerging, wdDeploying:
 		if replayOf(drop.name, c.run, c.started) == "" {
@@ -2073,24 +1616,13 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 		wdMove(c.id, wdFailed, "why=?", why)
 		wdSay(c.run, drop.phase, wdFailed, drop.cause, c.cycle, limit, c.prs, why)
 		judge("run", c.run, drop.name, "watchdog.cycle", limit, float64(c.cycle), "failed", why)
-		// A cycle that did not reach a resume is spent; the drop is still
-		// there. A cycle that made a fix (a PR) and failed on its way to the
-		// stand opens the next cycle on the same drop. One that made no fix
-		// has its drop resumed instead (startCycle, sameAsFixless): another
-		// fix run on the same evidence makes nothing either.
+
 		startCycle(drop, c.root, conf, limit)
 	}
 	since := c.entered
 	switch c.state {
 	case wdFixing:
-		// The dropped run may be resumed before its fix is handed back: a
-		// person merged a fix and replayed it. That replay is the resume, and
-		// the cycle follows it as it does one started while it waited on the
-		// deploy. Run db62b413 (APF-3296) dropped at bugsrules; #624 fixed the
-		// gate and 0dd68e70 replayed it from bugsrules, green there, while
-		// cycle 1 was fixing. Not seeing it, the chain spent cycles 1 to 3
-		// fixing a drop that was already past, and 0dd68e70's own drop at
-		// reportrules opened a second chain beside this one.
+
 		if run := replayOf(drop.name, c.run, c.started); run != "" {
 			withdraw(c.fixQueue)
 			wdMove(c.id, wdResumed, "resumed_run=?", run)
@@ -2108,15 +1640,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 				"fix opened "+strings.Join(urlsOf(prs), " "))
 			return
 		}
-		// A fix taken out of the queue before it started is the same answer
-		// as a fix stopped by hand, and it was invisible here: fixEnded reads
-		// the run, and a withdrawn row has none; the watchdog_start rule reads
-		// a start, and a withdrawn row never had one. 2026-11-02: WD-cdffe3d0-1
-		// (queue row 520) was withdrawn at 17:56:44 UTC, nine seconds after
-		// agentic-v-model#1058 merged the fix for its drop, and cycle 1 sat
-		// the whole of timeouts.watchdog_fix to fail into cycle 2 at 19:54:49,
-		// a fix run for a cause already fixed. Cycles 243, 249 and 383 spent
-		// their two hours the same way.
+
 		if withdrawn, withdrawKey := fixWithdrawn(c); withdrawn {
 			why := "the fix " + withdrawKey + " was withdrawn from the queue before it started; the chain is closed"
 			wdMove(c.id, wdLeft, "why=?", why)
@@ -2124,10 +1648,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 			return
 		}
 		if ended, run := fixEnded(c); ended {
-			// A person stopped the fix: the chain is closed, not failed into
-			// its next cycle. 2026-10-27: each WD-96356896 fix stopped by hand
-			// (its cause already fixed) queued the next cycle, which held the
-			// deploy that carried the fix.
+
 			if handStopped(run) {
 				why := "the fix run " + orDash(run) + " was stopped by a person; the chain is closed"
 				wdMove(c.id, wdLeft, "why=?", why)
@@ -2137,16 +1658,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 			fail(fmt.Sprintf("the fix run %s ended without a PR on %s", orDash(run), c.branch))
 			return
 		}
-		// A start that never became a run. On 10 October the fix for 2ca50154
-		// was started against a stack that had no flow watchdogfix yet: the
-		// starter answered "no such flow", the queue row went to running with
-		// no run behind it, and this cycle would have sat in fixing for the
-		// whole of timeouts.watchdog_fix waiting on a PR nothing was writing.
-		// Same rule as the resume: started, no run within watchdog_start, spent.
-		// A start the orchestrator refused is known at once, with its words:
-		// waiting out watchdog_start on it hid them. 2026-11-25: cycle 716's fix
-		// was refused by the flow lock (no loops.laps_contractsfind) and failed
-		// fifteen minutes later as "no run came of it", the reason nowhere.
+
 		if why := queueRefusal(c.fixQueue); why != "" {
 			note := "the fix run was refused by the orchestrator: " + why
 			ctx := map[string]string{"run": c.run, "name": drop.name, "verdict": "FIX-REFUSED",
@@ -2190,12 +1702,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 			}
 			switch pullRequest.ci() {
 			case "red":
-				// The fix run opens its PR and goes on working: on APF-3296
-				// both WD-2ca50154-1 and -2 pushed a lint fix after their
-				// first push went red, and the cycle had already been failed
-				// on that first red - a green PR abandoned, a second and third
-				// cycle spent fixing what was fixed. Red counts once the run
-				// that can still push has ended.
+
 				if ended, _ := fixEnded(c); !ended {
 					green = false
 					continue
@@ -2248,15 +1755,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 					fail("PR " + pullRequest.URL + " is still not merged")
 					return
 				}
-				// The merge is asked once on entering this state, and an ask
-				// that failed was never asked again. 2026-11-03: the merge of
-				// agentic-v-model#1096 (chain 23884d89, cycle 1) answered
-				// "failed: exit status 1" a minute after its checks went
-				// green; the PR stayed open, green and clean, and the cycle
-				// sat out timeouts.watchdog_ci to fail as "still not merged",
-				// its fix never deployed. An open PR whose checks are green is
-				// asked again, no more often than wdMergeEvery, until it merges
-				// or the same timeout ends the cycle.
+
 				if pullRequest.ci() == "green" && wdNow()-wdMergeAsked[pullRequest.URL] >= wdMergeEvery {
 					wdMergeAsked[pullRequest.URL] = wdNow()
 					mergeOutput := act("watchdog_merge", conf, map[string]string{"pr": pullRequest.URL,
@@ -2279,8 +1778,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 		if latest == 0 {
 			latest = wdNow()
 		}
-		// Never earlier than the cycle: a deploy that predates the fix cannot
-		// have carried it, whatever a clock on GitHub's side says.
+
 		if latest < c.started {
 			latest = c.started
 		}
@@ -2304,8 +1802,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 			}
 		}
 		if !ok {
-			// A resume started while the cycle waits (a person's, after a
-			// pull by hand) is the cycle's resume.
+
 			if run := replayOf(drop.name, c.run, c.started); run != "" {
 				wdMove(c.id, wdResumed, "resumed_run=?", run)
 				wdSay(c.run, drop.phase, wdResumed, drop.cause, c.cycle, limit, c.prs,
@@ -2315,16 +1812,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 			if !over(c, conf, "watchdog_deploy", c.mergedAt.Float64) {
 				return
 			}
-			// No deploy within timeouts.watchdog_deploy. Until 2026-11-13 the
-			// cycle failed here, the next one waited the same hour for the
-			// same deploy (awaitDeploy), and so on for as long as deploys were
-			// switched off - chain 66d7f44a from 11-11 16:04, when a person
-			// disabled the deploy workflow on purpose. A fix the stack reads
-			// live needs no deploy and the run is resumed on it; one that
-			// needs an image waits in this one cycle for the deploy that
-			// carries it, however long that is, with no next cycle and no fix
-			// run - a person's resume or a fresh run of the ticket is followed
-			// or supersedes it as on every other step.
+
 			waited := fmt.Sprintf("deploy_wait:%d", c.id)
 			if _, waitNoted := wdMeta(waited); waitNoted {
 				return
@@ -2334,11 +1822,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 				if own == nil {
 					return
 				}
-				// Live once the checkout is at the merge - and with no deploy,
-				// nothing has moved it there but a pull by hand. Asked, not
-				// assumed: cycle 75 of chain 66d7f44a resumed run 394ca4d9
-				// onto an /engine still without agentic-v-model#1284, which it
-				// dropped on again exactly as before.
+
 				if why := liveCarries(prs, conf); why != "" {
 					waitKey := fmt.Sprintf("live_wait:%d", c.id)
 					if _, waitNoted := wdMeta(waitKey); !waitNoted {
@@ -2383,9 +1867,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 			judge("run", c.run, drop.name, "watchdog.deploy_wait", limit, float64(c.cycle), "wait", note)
 			return
 		}
-		// The resume may already be going: a person, or the fix run itself,
-		// started it while this cycle waited on the deploy. A second one in the
-		// queue would replay the same run again behind it.
+
 		if run := replayOf(drop.name, c.run, c.started); run != "" {
 			wdMove(c.id, wdResumed, "deployed_at=?, resumed_run=?", deployedAt, run)
 			wdSay(c.run, drop.phase, wdResumed, drop.cause, c.cycle, limit, c.prs,
@@ -2393,17 +1875,12 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 			return
 		}
 		if drop.phase == "" {
-			// Recorded before the record could name one: read it again off
-			// the dropped run, which nobody edits, so the resume says where
-			// to go again from rather than asking for a resume of nothing.
+
 			if facts, err := readRunFacts(c.run); err == nil {
 				drop.phase = resumeFrom(facts)
 			}
 		}
-		// The resume is queued under the cycle's action, never beside
-		// another: a ticket held by someone else (a stop closing, a resume
-		// queued before this table) waits here until it is let go. A
-		// person's resume taken under the action is the cycle's resume.
+
 		if own == nil {
 			return
 		}
@@ -2428,8 +1905,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 	case wdResumed:
 		run, finished, verdict, started := resumeOutcome(c)
 		if run == "" {
-			// A resume of this run that began outside the queue is the resume:
-			// the queued one is withdrawn rather than started on top of it.
+
 			if other := replayOf(drop.name, c.run, c.started); other != "" {
 				withdraw(c.resumeQueue)
 				if c.resumedRun == "" {
@@ -2459,9 +1935,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 			return
 		}
 		if _, dropped := dropOfRun(run); !dropped {
-			// Read next tick by the drop detector; only a run it will not
-			// call a drop (a person stopped it, a later run superseded it)
-			// ends the chain here.
+
 			facts, err := readRunFacts(run)
 			if err != nil {
 				return
@@ -2480,7 +1954,6 @@ func jsonList(v []string) string {
 	return string(encoded)
 }
 
-// fixEnded says whether the fix run this cycle queued has finished.
 func fixEnded(c wdCycle) (bool, string) {
 	if !c.fixQueue.Valid {
 		return false, ""
@@ -2494,9 +1967,6 @@ func fixEnded(c wdCycle) (bool, string) {
 	return finished.Valid, run.String
 }
 
-// fixWithdrawn says whether the fix this cycle queued was taken out of the
-// queue before it started (DELETE /queue): a row closed with no start and no
-// run. A start the orchestrator refused keeps its start and is not this.
 func fixWithdrawn(c wdCycle) (bool, string) {
 	if !c.fixQueue.Valid {
 		return false, ""
@@ -2509,9 +1979,6 @@ func fixWithdrawn(c wdCycle) (bool, string) {
 	return err == nil, key
 }
 
-// deployedAfter is the first deploy that reported success after the merge.
-// The deploy job reports how it ended (POST /deploy); a merge is live once a
-// deploy that started after it finished well.
 func deployedAfter(merged float64) (float64, bool) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -2521,18 +1988,6 @@ func deployedAfter(merged float64) (float64, bool) {
 	return at, err == nil
 }
 
-// deploysSaid is what the deploys after the merge said instead of success, as
-// "; ..." for the cycle's why, or "" when none said anything.
-//
-// A deploy that leaves a repository behind its origin reports failure and
-// names it (chiron-actions deploy.yml). Until it did, it reported success: on
-// 2026-10-22 the agentic-v-model checkout sat dirty and behind, the deploy
-// after agentic-v-model#775's merge said success, and run 4e003873 resumed
-// onto the gate #775 had fixed and dropped the same way (chain f47e4c53,
-// cycle 1). Now that deploy is a failure, the cycle waits it out, and the why
-// it fails with is the deploy's own words, so the next cycle starts from
-// "agentic-v-model is behind with uncommitted changes" instead of re-deriving
-// it from a run that never had the fix.
 func deploysSaid(merged float64) string {
 	mu.Lock()
 	defer mu.Unlock()
@@ -2559,7 +2014,7 @@ func deploysSaid(merged float64) string {
 			lastRun, lastStatus, lastDetail = run, status, detail
 		}
 	}
-	_ = deployRows.Err() // a cut-off read is the shorter answer it always was
+	_ = deployRows.Err()
 	if len(order) == 0 {
 		return ""
 	}
@@ -2574,14 +2029,6 @@ func deploysSaid(merged float64) string {
 	return deployNote
 }
 
-// runParams is what the run was started with (run_start tags.params), less
-// its stand. A continuation goes to the pool and takes the first free stand:
-// the orchestrator inherits the rest from the source run, and leaves the
-// source's stand and its addresses behind when the pool sends it to the other
-// one. Copied into the queue row, where=local pinned every resume of a host
-// run to the host, and APF-3478 waited behind a docker run with the host idle
-// for the same reason the other way round (2026-11-03). A remote product is
-// not a stand and is kept.
 func runParams(run string) map[string]any {
 	startArgs := startParams(run)
 	if startArgs == nil {
@@ -2608,23 +2055,14 @@ func startParams(run string) map[string]any {
 	return out
 }
 
-// queueResume queues the dropped ticket to continue from the phase that
-// dropped, with the dropped run as the source of its artefacts. Through the
-// queue, so it waits behind any live run: the runner has one clone.
-// It is queued under the cycle's fix action (ticket_actions).
 func queueResume(own *ticketAction, c wdCycle, d *dropFact) int64 {
 	return queueCycleResume(own, d.name, resumePayload(c.run, d, false))
 }
 
-// queueFreshResume queues the ticket stopped by its budget to continue from
-// the run that stopped, on a budget of its own, under a resume action of its
-// own: 0 and the holder when the ticket is held.
 func queueFreshResume(d *dropFact) (int64, *ticketAction) {
 	return queueUnderAction(d.name, "watchdog", d.run, resumePayload(d.run, d, true))
 }
 
-// budgetRenewals is how many fresh-budget resumes the ticket has been given
-// in the last day: the queue rows carry the flag, whoever asked for them.
 func budgetRenewals(name string) int {
 	var n int
 	mu.Lock()
@@ -2635,14 +2073,12 @@ func budgetRenewals(name string) int {
 	return n
 }
 
-// resumePayload is the queue row of a resume of the dropped ticket from run.
 func resumePayload(run string, d *dropFact, fresh bool) string {
 	resumeRequest := map[string]any{"key": d.name, "rerun": "resume", "source_run": run}
 	if fresh {
 		resumeRequest["fresh_budget"] = true
 	}
-	// A host run's own startArgs (gates, environment) go with it; its stand does
-	// not (runParams): the queue sends it to the first free stand.
+
 	if startArgs := runParams(run); hostRun(run) && startArgs != nil {
 		for field, fieldValue := range startArgs {
 			resumeRequest[field] = fieldValue
@@ -2658,12 +2094,6 @@ func resumePayload(run string, d *dropFact, fresh bool) string {
 	return string(payload)
 }
 
-// startAnswer is what the start command answered when the queue started
-// ticket name at started, as "; the start answered: ...", or "" when nothing
-// was recorded. The queue writes it as its judgement's outcome. Without it a
-// resume the orchestrator refused (65a6d56e cycle 1: "got through all 42
-// phases, so there is nothing to resume") reads as a run slow to come, and
-// the next cycle is sent to look for the wrong thing.
 func startAnswer(name string, started float64) string {
 	mu.Lock()
 	defer mu.Unlock()
@@ -2682,15 +2112,10 @@ func startAnswer(name string, started float64) string {
 	return "; the start answered: " + answer
 }
 
-// resumeOutcome is the run the resume turned into, whether it has finished
-// and how, and when the queue started it (0 while it waits its turn).
 func resumeOutcome(c wdCycle) (string, bool, string, float64) {
 	return queueOutcome(c.resumeQueue)
 }
 
-// replayOf is a run of the ticket that replays source and started after the
-// cycle did - the resume, however it was started. Read from the run's own
-// replay event, so it is the run that says what it continues.
 func replayOf(name, source string, after float64) string {
 	mu.Lock()
 	defer mu.Unlock()
@@ -2701,19 +2126,6 @@ func replayOf(name, source string, after float64) string {
 	return run
 }
 
-// supersededBy is a fresh run of the ticket that started after the cycle did:
-// the ticket started over, which classifyDrop calls a supersede when it sees
-// it before the drop is recorded. Fresh is no replay event at all - a replay,
-// of the dropped run or of any other, continues a run rather than starting
-// the ticket over - read once the run has begun a phase, because its replay
-// event lands just after its run_start and a run read between the two would
-// look fresh.
-// A resume of ANOTHER run of the ticket supersedes the drop as much as a fresh
-// start does: only a replay of the dropped run itself is the cycle's own
-// follow-up. APF-3239 (2026-10-27): 69b9c137 never started (ammit was being
-// redeployed), the ticket was resumed from 67a3ec94 as 9a6e5611, and the
-// watchdog, counting every replay out, went on to cycle 2 for a run nobody
-// needed.
 func supersededBy(name, source string, after float64) string {
 	mu.Lock()
 	defer mu.Unlock()
@@ -2729,8 +2141,6 @@ func supersededBy(name, source string, after float64) string {
 	return run
 }
 
-// droppedAt is when the dropped run ended - a run started after that answers
-// the drop, whether or not the cycle had begun - or `or` when it is not known.
 func droppedAt(run string, or float64) float64 {
 	mu.Lock()
 	defer mu.Unlock()
@@ -2742,7 +2152,6 @@ func droppedAt(run string, or float64) float64 {
 	return or
 }
 
-// runOutcome is whether a run has finished and how.
 func runOutcome(run string) (string, bool, string) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -2752,7 +2161,6 @@ func runOutcome(run string) (string, bool, string) {
 	return run, finished.Valid, verdict.String
 }
 
-// withdraw takes a queue row that has not started out of the line.
 func withdraw(row sql.NullInt64) {
 	if !row.Valid {
 		return
@@ -2763,10 +2171,6 @@ func withdraw(row sql.NullInt64) {
 		wdNow(), row.Int64))
 }
 
-// queueOutcome is the same four facts for any queue row the watchdog put
-// there: the fix run as much as the resume.
-// queueRefusal is the orchestrator's answer to a queue row closed without a
-// run (queue.go records it as the queue.parallel judgement), or "".
 func queueRefusal(row sql.NullInt64) string {
 	if !row.Valid {
 		return ""
@@ -2797,8 +2201,6 @@ func queueOutcome(row sql.NullInt64) (string, bool, string, float64) {
 	return run.String, finished.Valid, verdict.String, started.Float64
 }
 
-// watchdogState is GET /watchdog: every drop and every cycle, or one chain's
-// when ?run= names any run in it. What the fix run reads for its history.
 func watchdogState(run string) map[string]any {
 	root := run
 	if run != "" {
@@ -2835,7 +2237,7 @@ func wdDropRows(where string, args []any) []map[string]any {
 					"cause": cause.String, "verdict": verdict.String, "evidence": lines, "at": at})
 			}
 		}
-		_ = dropRows.Err() // a cut-off read is the shorter answer it always was
+		_ = dropRows.Err()
 	}
 	return drops
 }
@@ -2873,13 +2275,11 @@ func wdCycleRows(where string, args []any) []map[string]any {
 				cycles = append(cycles, cycleRow)
 			}
 		}
-		_ = cycleRows.Err() // a cut-off read is the shorter answer it always was
+		_ = cycleRows.Err()
 	}
 	return cycles
 }
 
-// poolBack is when the runner said the first subscription account is back,
-// from the run's run_end (pool_back, epoch seconds), or 0.
 func poolBack(run string) float64 {
 	if run == "" {
 		return 0
@@ -2892,8 +2292,6 @@ func poolBack(run string) float64 {
 	return back
 }
 
-// networkRefused is a drop whose own record says the remote workspace
-// refused the network the call came from.
 func networkRefused(d *dropFact) bool {
 	const refusal = "ingress network policy"
 	if strings.Contains(strings.Join(d.evidence, "\n"), refusal) {
@@ -2914,8 +2312,6 @@ func networkRefused(d *dropFact) bool {
 	return n > 0
 }
 
-// mergeConflict says whether a merge was refused because the PR's branch no
-// longer merges into main - asking again cannot change that.
 func mergeConflict(out string) bool {
 	low := strings.ToLower(out)
 	for _, conflictWord := range []string{"not mergeable", "cannot be cleanly created", "merge conflict", "conflicting"} {
@@ -2926,17 +2322,6 @@ func mergeConflict(out string) bool {
 	return false
 }
 
-// answerConflict answers a merge refused for a conflict: the PR's branch is
-// updated from main (commands.watchdog_update_branch) and the cycle goes back
-// to waiting for its checks; when that does not go, the PR is closed
-// (commands.watchdog_close_pr) and the cycle fails into the next one, which
-// fixes the drop again on today's main.
-//
-// It used to ask the same merge again every wdMergeEvery: 2026-11-14,
-// APF-3499's cycle 649 had PR #1299 refused at 09:11:58 ("not mergeable: the
-// merge commit cannot be cleanly created"), asked again at 09:17 and 09:22,
-// and failed as "still not merged"; the fix went in only as cycle 2's #1301
-// at 10:20, after two more runs dropped on the bug.
 func answerConflict(c wdCycle, d *dropFact, conf Config, limit float64, pr, out string,
 	urls []string, fail func(string)) {
 	ctx := map[string]string{"pr": pr, "run": c.run, "name": d.name}
@@ -2953,7 +2338,6 @@ func answerConflict(c wdCycle, d *dropFact, conf Config, limit float64, pr, out 
 		"merge conflict on "+pr+"; its branch was updated from main ("+upd+"), its checks are read again")
 }
 
-// commandWent says whether act ran its command and the command succeeded.
 func commandWent(out string) bool {
 	for _, refusalPhrase := range []string{"failed", "no command named", "refused", "[hands off]", "[dry run]", "closed: "} {
 		if strings.HasPrefix(out, refusalPhrase) {

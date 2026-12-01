@@ -12,23 +12,8 @@ import (
 	"time"
 )
 
-// Progress, on the clock rather than on the run's say-so.
-//
-// Everything else here speaks when something happens: a phase ends, a limit
-// is crossed. A run that is merely slow says nothing at all, and the person
-// waiting on it learns how it is going only by asking. On 2026-10-15 the
-// watchdog's fix session for d92fd23d sat inside one phase waiting for CI
-// checks that the repository does not have; no phase changed, no limit was
-// crossed, and nobody heard a word until someone went looking. So: every
-// timeouts.progress seconds, one `progress` event per open run, saying where
-// it is, for how long, what its last gate said and what each agent is doing
-// right now - whether or not anything changed.
-
 const progressDefault = 600
 
-// progressLoop never returns. One round per period; a round reads, writes one
-// event per run - and the same lines to logPath, a plain file a person can
-// tail without a query or a page - and sleeps.
 func progressLoop(confPath, logPath string) {
 	for {
 		every := float64(progressDefault)
@@ -46,8 +31,6 @@ func progressLoop(confPath, logPath string) {
 	}
 }
 
-// appendProgress adds one stamped block to the progress log. A log that cannot
-// be written is said once per round and never stops the round.
 func appendProgress(path, text string) {
 	if path == "" {
 		return
@@ -67,7 +50,6 @@ func appendProgress(path, text string) {
 	}
 }
 
-// progressText is one run's state as a few lines of prose.
 func progressText(r openRun) string {
 	now := nowWall()
 	lines := []string{fmt.Sprintf("%s %s: %s in, $%.2f, %d turns",
@@ -97,15 +79,10 @@ type livePhase struct {
 	lap int
 }
 
-// currentPhases is every phase@branch whose LAST start has no end after it.
-// openPhases answers a different question - a phase with any end at all is
-// closed there - and a loop's second lap (reportrules, foldgate) is exactly
-// the phase this report exists to show.
 func currentPhases(run string) []livePhase {
 	mu.Lock()
 	defer mu.Unlock()
-	// The starts are folded to (phase, branch) first: Postgres lets HAVING's
-	// subquery see a grouped column, not the expression the group was made of.
+
 	phaseRows, err := db.Query(`
 		SELECT s.phase, s.branch, max(s.at), count(*) FROM (
 		  SELECT run, coalesce(phase,'') AS phase, coalesce(branch,'') AS branch, at, id
@@ -129,11 +106,10 @@ func currentPhases(run string) []livePhase {
 			out = append(out, p)
 		}
 	}
-	_ = phaseRows.Err() // a cut-off read is the shorter list it always was
+	_ = phaseRows.Err()
 	return out
 }
 
-// lastRed is the newest phase end that said it failed or was red.
 func lastRed(run string) (string, string, float64) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -158,7 +134,6 @@ type liveCall struct {
 	doing string
 }
 
-// inFlight is each open wait of the run with what its agent last asked for.
 func inFlight(run string) []liveCall {
 	spans := openSpans(run, "request_start", "request_end", "session")
 	calls := make([]liveCall, 0, len(spans))
@@ -179,8 +154,6 @@ func inFlight(run string) []liveCall {
 	return calls
 }
 
-// lastAsked is the last tool line the request's agent logged before the wait
-// opened: "Bash {...}" for a shell call. Empty when it logged none.
 func lastAsked(run, request string) string {
 	mu.Lock()
 	defer mu.Unlock()
@@ -199,18 +172,11 @@ func lastAsked(run, request string) string {
 	return text.String
 }
 
-// A wait dressed as work. The hour a tool call is allowed is for a browser
-// suite; an agent that spends it in `sleep 90`, `gh run watch` or a polling
-// loop is waiting on something outside the run, and the turn limit is the one
-// that fits - a session silent that long is a session to look at. The fix
-// session for d92fd23d waited on CI checks the repository does not have, in
-// one Bash call after another, under the hour ceiling.
 var (
 	waitWords = regexp.MustCompile(`(?i)\bgh\s+(run|pr)\s+(watch|checks\b.{0,200}?--watch)|\binotifywait\b|\btail\s+-f\b|\b(until|while|for)\b.{0,400}?\bdo\b.{0,400}?\bsleep\b`)
 	longSleep = regexp.MustCompile(`(?i)\bsleep\s+(\d+)`)
 )
 
-// waitingCall says whether the request's open tool call is a wait, and what it is.
 func waitingCall(run, request string) (bool, string) {
 	doing := lastAsked(run, request)
 	if !strings.HasPrefix(doing, "Bash") {

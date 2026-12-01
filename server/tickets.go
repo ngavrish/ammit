@@ -1,17 +1,5 @@
 package main
 
-// The project's tickets, when they do not live in Jira: a checklist, a
-// spreadsheet, a Google Sheet, a test management system's export. ammit
-// keeps them the way it keeps the product - one document, asked for by API:
-//
-//	GET /tickets          {"tickets": [...], "updated": <unix>}
-//	GET /tickets/{key}    one ticket
-//	PUT /tickets          replace them all: JSON {"tickets": [...]}, or the
-//	                      document itself as text/csv, text/tab-separated-values
-//	                      or text/markdown (one ticket per row or list item)
-//
-// A Jira project never writes here; its tickets stay in Jira.
-
 import (
 	"bytes"
 	"encoding/csv"
@@ -31,7 +19,6 @@ import (
 	"time"
 )
 
-// Ticket is one unit of work, as much of it as a document can say.
 type Ticket struct {
 	Key         string `json:"key"`
 	Summary     string `json:"summary"`
@@ -47,8 +34,6 @@ type ticketDoc struct {
 
 const ticketsMaxBytes = 8 << 20
 
-// Header names a document may use for each field, compared lowercased with
-// spaces and punctuation dropped.
 var ticketColumns = map[string][]string{
 	"key":         {"key", "id", "ticket", "ticketid", "issue", "issuekey", "caseid", "testid", "no", "number", "#"},
 	"summary":     {"summary", "title", "name", "case", "testcase", "check", "item", "task", "subject"},
@@ -59,12 +44,8 @@ var ticketColumns = map[string][]string{
 
 var notWord = regexp.MustCompile(`[^a-z0-9#]+`)
 
-// keyShape is what a ticket key looks like when a document has one: letters,
-// a dash, digits (WEB-12, C1042 is taken as-is too).
 var keyShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*-?\d+$`)
 
-// parseTickets reads a document of tickets by its media type. A row or item
-// with no key of its own is numbered T-1, T-2, ... in document order.
 func parseTickets(body []byte, mediaType string) ([]Ticket, error) {
 	var out []Ticket
 	switch mediaType {
@@ -131,7 +112,7 @@ func parseTickets(body []byte, mediaType string) ([]Ticket, error) {
 			if strings.EqualFold(match[1], "x") {
 				ticket.Status = "Done"
 			}
-			// "WEB-12: Cart keeps its items" names its own key.
+
 			if prefix, summary, ok := strings.Cut(ticket.Summary, ":"); ok && keyShape.MatchString(strings.TrimSpace(prefix)) {
 				ticket.Key, ticket.Summary = strings.TrimSpace(prefix), strings.TrimSpace(summary)
 			}

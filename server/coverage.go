@@ -11,22 +11,6 @@ import (
 	"time"
 )
 
-// Traceability: what a run undertook to cover, where it came from, and what
-// proves it.
-//
-// The chain existed already and was unaskable. A requirement is recovered from
-// the tracker with the paragraphs it was read from and the sentence it quotes;
-// a functional requirement is derived from it by a technique and says which one
-// it covers; a claim is what that asserts, and one claim is one Scenario
-// Outline. All three lived as JSON files in a run directory that the next run
-// of the same ticket resets - so "which tests prove this requirement, and how
-// do I know that is what the ticket asked for" could be answered for the run in
-// front of you and for no other.
-//
-// Rows are keyed on (run, kind, rid) and written again as often as a phase
-// likes: a retry after a timeout rewrites what it wrote, it does not add a
-// second copy.
-
 type coverageRow struct {
 	Kind   string   `json:"kind"`
 	ID     string   `json:"id"`
@@ -35,8 +19,7 @@ type coverageRow struct {
 	Quote  string   `json:"quote,omitempty"`
 	Title  string   `json:"title,omitempty"`
 	Tests  []string `json:"tests,omitempty"`
-	// Body is the row as its phase wrote it, kept whole: the columns above are
-	// the ones a question is asked by, not the ones a row has.
+
 	Body json.RawMessage `json:"body,omitempty"`
 }
 
@@ -46,8 +29,6 @@ type coverageIn struct {
 	Rows   []coverageRow `json:"rows"`
 }
 
-// coverageKinds is the closed list. A kind outside it is a typo, and a typo
-// that lands is a row nobody will find again.
 var coverageKinds = map[string]bool{
 	"requirement": true, "funcreq": true, "claim": true,
 }
@@ -74,8 +55,7 @@ func putCoverage(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request)
 			refused = append(refused, fmt.Sprintf("%s/%s", coverageRow.Kind, coverageRow.ID))
 			continue
 		}
-		// Written again rather than added again: a phase that retries after a
-		// timeout is the ordinary case, not the exception.
+
 		_, err := db.ExecContext(r.Context(), `
 			INSERT INTO coverage (at, run, ticket, kind, rid, covers, source, quote, title, tests, body)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?)
@@ -101,15 +81,10 @@ func putCoverage(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, reply)
 }
 
-// getCoverage answers the traceability question for one ticket or one run:
-// every row, with what it covers and what proves it.
 func getCoverage(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	ticket := strings.TrimSpace(r.URL.Query().Get("ticket"))
 	run := strings.TrimSpace(r.URL.Query().Get("run"))
-	// Three whole statements rather than one with a clause pasted into it.
-	// The clause was one of two fixed strings and never held a caller's text,
-	// but a query built by concatenation reads the same whether that is true
-	// or not - and the next person to add a filter is the one it catches.
+
 	const cols = `SELECT at, run, ticket, kind, rid, covers, source,
 	                     quote, title, tests, body FROM coverage `
 	var (
@@ -154,8 +129,7 @@ func getCoverage(db *DB, mu *sync.Mutex, w http.ResponseWriter, r *http.Request)
 		}
 		records = append(records, record)
 	}
-	// A cursor that stopped because the read failed looks exactly like one
-	// that stopped because there was nothing left; the difference is here.
+
 	if err := rows.Err(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

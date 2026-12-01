@@ -23,38 +23,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// `ammit import-sqlite -from /data/ammit.db`: the record as it was in SQLite,
-// copied into the Postgres AMMIT_DSN names, in batches, as many times as it is
-// run. See docs/postgres-migration.md for when to run it and in what order.
-//
-// The source is opened read-only and read one batch per statement, so the
-// SQLite ammit can go on writing while the copy runs and its WAL is never held
-// open by a long read. Every run copies only what the target does not have
-// yet, which is what makes the cut-over short: the first run moves the
-// fourteen gigabytes while the old service works, each later run moves the
-// minutes since the one before, and the last runs while nothing writes.
-//
-// Three kinds of table, by how their rows change:
-//
-//	append  rows are written once and never touched: copied by key, above the
-//	        highest key the target already holds.
-//	tail    rows are written once and then updated for a while (an answer
-//	        learns its model when a later turn names it): the last -recent of
-//	        them is replaced on every run, the rest copied by key.
-//	mirror  small tables whose rows are updated or deleted (runs, the queue,
-//	        leases, the watchdog's cycles, the knowledge base): replaced whole,
-//	        in one transaction, on every run.
-//
-// Nothing here writes to the source; nothing here deletes from the target
-// outside the tail window and the mirrored tables.
-
 type importTable struct {
 	name   string
-	mode   string // append | tail | mirror
-	key    string // append/tail: the increasing key
-	at     string // tail: the time column the window is measured on
-	filter string // an extra WHERE on the source, e.g. to leave rows out
-	order  int    // mirror: tables replaced together, parents first
+	mode   string
+	key    string
+	at     string
+	filter string
+	order  int
 }
 
 var importTables = []importTable{
@@ -90,8 +65,6 @@ var importTables = []importTable{
 	{name: "search_meta", mode: "mirror"},
 }
 
-// The tables that hand out ids, whose sequences must start above what was
-// copied.
 var identityTables = []string{"events", "search_text", "calls", "judgements", "gates", "limits",
 	"documents", "deploys", "coverage", "evidence", "queue", "watchdog_cycles", "kb_docs", "kb_chunks"}
 
@@ -161,8 +134,7 @@ func importSQLite(args []string, dsn string) error {
 		return err
 	}
 	started := time.Now()
-	// The mirrored tables that belong together are replaced in one
-	// transaction, parents first: kb_chunks points at kb_docs.
+
 	var group []importTable
 	flushGroup := func() error {
 		if len(group) == 0 {
@@ -224,8 +196,6 @@ type column struct {
 	notNull   bool
 }
 
-// columns is what both sides have, in the target's order and with its types;
-// a generated column (search_text.words, kb_chunks.words) is the target's own.
 func (im *importer) columns(ctx context.Context, table string) ([]column, error) {
 	have, err := im.sourceColumns(ctx, table)
 	if err != nil {
@@ -252,8 +222,7 @@ func (im *importer) columns(ctx context.Context, table string) ([]column, error)
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no column of %s is on both sides", table)
 	}
-	// A source column with nowhere to go is history this copy would drop
-	// without a word; it is said, and the copy stops.
+
 	for column := range have {
 		listed := false
 		for _, col := range out {
@@ -282,7 +251,6 @@ func (im *importer) sourceColumns(ctx context.Context, table string) (map[string
 	return have, pragmaRows.Err()
 }
 
-// page reads one query's rows from the source, in the target's types.
 func (im *importer) page(ctx context.Context, table string, cols []column, q string, args ...any) ([][]any, error) {
 	pageRows, err := im.src.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -308,8 +276,6 @@ func quotedCols(cols []column) string {
 	return strings.Join(quoted, ", ")
 }
 
-// withConn runs fn on one pgx connection of the target pool: COPY is pgx's,
-// not database/sql's.
 func withConn(ctx context.Context, fn func(*pgx.Conn) error) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -325,8 +291,6 @@ func withConn(ctx context.Context, fn func(*pgx.Conn) error) error {
 	})
 }
 
-// partitions makes a table for every month the source's events fall in, so a
-// copied event lands in its month and not in the default partition.
 func (im *importer) partitions(ctx context.Context) error {
 	var lo, hi sql.NullFloat64
 	if err := im.src.QueryRowContext(ctx, `SELECT min(at), max(at) FROM events
@@ -334,7 +298,7 @@ func (im *importer) partitions(ctx context.Context) error {
 		return err
 	}
 	if !lo.Valid {
-		return nil // no events to place
+		return nil
 	}
 	for month := time.Unix(int64(lo.Float64), 0).UTC(); ; month = month.AddDate(0, 1, 0) {
 		first := time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, time.UTC)
@@ -348,10 +312,6 @@ func (im *importer) partitions(ctx context.Context) error {
 	return ensurePartitions(ctx, time.Now())
 }
 
-// appendRows copies the rows above the target's highest key, a batch at a
-// time, each batch one COPY in its own transaction - so a run stopped halfway
-// leaves whole batches behind and the next run starts where it ended. A tail
-// table first gives back its last -recent and takes it again.
 func (im *importer) appendRows(ctx context.Context, t importTable, tail bool) error {
 	cols, err := im.columns(ctx, t.name)
 	if err != nil {
@@ -368,8 +328,7 @@ func (im *importer) appendRows(ctx context.Context, t importTable, tail bool) er
 	if err := db.DB.QueryRowContext(ctx, `SELECT coalesce(max(`+t.key+`), 0) FROM `+t.name).Scan(&last); err != nil {
 		return err
 	}
-	// Above the cursor, and either above what the target had or inside the
-	// window a tail table just gave back.
+
 	where := t.key + " > ?"
 	if tail {
 		where += " AND (" + t.key + " > " + strconv.FormatInt(last, 10) + " OR " + t.at + " >= " +
@@ -431,8 +390,6 @@ func (im *importer) appendRows(ctx context.Context, t importTable, tail bool) er
 	return nil
 }
 
-// rowByRow is a batch COPY refused, taken one row at a time so the row that
-// was refused is named and the ones beside it are not lost with it.
 func (im *importer) rowByRow(ctx context.Context, t importTable, cols []column, page [][]any, cause error) error {
 	log.Printf("import: %s: a batch was refused (%v); copying it a row at a time", t.name, cause)
 	holes := make([]string, len(cols))
@@ -450,9 +407,6 @@ func (im *importer) rowByRow(ctx context.Context, t importTable, cols []column, 
 	return nil
 }
 
-// mirror replaces the target's rows of these tables with the source's, in one
-// transaction: a reader of the target sees the old rows or the new, never an
-// empty table.
 func (im *importer) mirror(ctx context.Context, tables []importTable) error {
 	type loaded struct {
 		t    importTable
@@ -498,7 +452,6 @@ func (im *importer) mirror(ctx context.Context, tables []importTable) error {
 	return nil
 }
 
-// read takes a page of source rows into the target's types.
 func (im *importer) read(rows *sql.Rows, table string, cols []column) ([][]any, error) {
 	var out [][]any
 	for rows.Next() {
@@ -524,10 +477,6 @@ func (im *importer) read(rows *sql.Rows, table string, cols []column) ([][]any, 
 
 var loneSurrogate = regexp.MustCompile(`\\u[dD][89abAB][0-9a-fA-F]{2}(\\u[dD][c-fC-F][0-9a-fA-F]{2})?|\\u[dD][c-fC-F][0-9a-fA-F]{2}`)
 
-// convert is one SQLite value as the target column takes it, and whether it
-// went in as it was. SQLite keeps whatever it is given in any column; Postgres
-// keeps a column's type, refuses NUL in text, and refuses \u0000 and a lone
-// surrogate in jsonb.
 func convert(v any, c column) (any, bool) {
 	if cellBytes, ok := v.([]byte); ok && c.typ != "bytea" {
 		v = string(cellBytes)
@@ -584,7 +533,7 @@ func convert(v any, c column) (any, bool) {
 		if loneSurrogate.MatchString(str) {
 			str = loneSurrogate.ReplaceAllStringFunc(str, func(m string) string {
 				if len(m) == 12 {
-					return m // a pair is a character
+					return m
 				}
 				ok = false
 				return `�`
@@ -606,11 +555,10 @@ func convert(v any, c column) (any, bool) {
 			return []byte(typed), true
 		}
 		return nil, false
-	default: // text
+	default:
 		str := textOf(v)
 		fit := true
-		// A body cut at a byte count can end inside a character; SQLite kept
-		// the half, Postgres refuses the row (calls row 145190, 2026-11-06).
+
 		if !utf8.ValidString(str) {
 			str, fit = strings.ToValidUTF8(str, "�"), false
 		}
@@ -640,7 +588,6 @@ func nullOr(c column) any {
 	return nil
 }
 
-// textOf is a value as SQLite would print it.
 func textOf(v any) string {
 	switch typed := v.(type) {
 	case string:
@@ -655,8 +602,6 @@ func textOf(v any) string {
 	return fmt.Sprint(v)
 }
 
-// sequences moves every id sequence above the highest id copied, so the next
-// row the service writes does not collide with history.
 func (im *importer) sequences(ctx context.Context) error {
 	for _, table := range identityTables {
 		//nolint:gosec // the table is identityTables', never input
@@ -668,7 +613,6 @@ func (im *importer) sequences(ctx context.Context) error {
 	return nil
 }
 
-// verify compares the two sides table by table: rows, and the highest key.
 func (im *importer) verify(ctx context.Context, tables []importTable) error {
 	differ := 0
 	for _, table := range tables {

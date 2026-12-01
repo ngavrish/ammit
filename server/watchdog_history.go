@@ -8,17 +8,8 @@ import (
 	"time"
 )
 
-// `ammit watchdog-history [dsn] [days]`: the watchdog's drop detector, run
-// read-only over a database's past runs. Prints, for every run started in
-// the window, whether the watchdog would have called it a drop, why, and the
-// phase a resume would have started from. Nothing is written: the database is
-// opened read-only and no cycle is started.
-//
-// It exists because a detector is proved on the runs that actually dropped,
-// not on runs a test made up.
 func watchdogHistory(out io.Writer, dsn string, days float64, conf Config) error {
-	// The read-only pool, as the writer: nothing below may write, and the
-	// database refusing it is the guarantee.
+
 	var err error
 	_, db, err = openPools(dsn)
 	if err != nil {
@@ -36,7 +27,7 @@ func watchdogHistory(out io.Writer, dsn string, days float64, conf Config) error
 			runs = append(runs, r)
 		}
 	}
-	_ = runRows.Err() // a cut-off read is the shorter answer it always was
+	_ = runRows.Err()
 	closeRows(runRows)
 	drops, waits := 0, 0
 	for _, run := range runs {
@@ -44,13 +35,11 @@ func watchdogHistory(out io.Writer, dsn string, days float64, conf Config) error
 		if err != nil {
 			continue
 		}
-		// Read as the live tick would have read it: within two ticks
-		// of the run's end, before anybody started the ticket again.
+
 		facts.seenAt = facts.finished + 40
 		when := time.Unix(int64(facts.started), 0).UTC().Format("2006-01-02 15:04")
 		drop, why := classifyDrop(facts, conf)
-		// The waiting half, replayed: the longest stretch this run went with
-		// no progress event, against the limit live ticks would have held it to.
+
 		if gap, phase, ok := longestStall(run, endOf(facts)); ok {
 			limit, has := conf.num("limits", "wait")
 			if own, hasOwn := conf.num("limits", "wait_"+phase); hasOwn {
@@ -81,8 +70,6 @@ func watchdogHistory(out io.Writer, dsn string, days float64, conf Config) error
 	return nil
 }
 
-// longestStall is the longest gap between two progress events of a run, or
-// between its start and its first one, and the phase it was in at the time.
 func longestStall(run string, until float64) (float64, string, bool) {
 	var gap float64
 	var phase sql.NullString
@@ -97,7 +84,6 @@ func longestStall(run string, until float64) (float64, string, bool) {
 	return gap, phase.String, true
 }
 
-// endOf is when a run stopped being able to make progress: its end, or now.
 func endOf(f *runFacts) float64 {
 	if f.open {
 		return wdNow()

@@ -1,16 +1,5 @@
 //go:build sealed
 
-// Package statestore is ammit's StateStore port: where the record is kept.
-//
-// The sealed binary (this file) keeps the record in one SQLite file,
-// AMMIT_DATA/ammit.db, inside the revisore process: no Postgres, no second
-// process. ammit's queries are written for SQLite with ? placeholders and
-// rewritten for Postgres where the two differ (db.go); Translate takes those
-// Postgres spellings back to SQLite's, outside quoted strings, and Migrate
-// makes the tables from the same DDL the SaaS build runs, minus what only
-// Postgres has (partitions, tsvector, plpgsql). What SQLite has no word for
-// - jnum, trunc, lead_int, regexp, jsonb_typeof - is a Go function registered
-// on every connection.
 package statestore
 
 import (
@@ -32,7 +21,6 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// Embedded says the record is in the embedded store, not Postgres.
 const Embedded = true
 
 var (
@@ -40,12 +28,8 @@ var (
 	register sync.Once
 )
 
-// Label is where the record is, for /health and the log.
 func Label() string { return label }
 
-// Open is the two pools on AMMIT_DATA/ammit.db: one that writes, and one that
-// only reads (the free-form /query and the charts run there; SQLite refuses a
-// write on a read-only connection as Postgres did on its read-only one).
 func Open(dataDir string) (*sql.DB, *sql.DB, error) {
 	register.Do(registerFunctions)
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
@@ -73,9 +57,6 @@ func Open(dataDir string) (*sql.DB, *sql.DB, error) {
 	return writer, reader, nil
 }
 
-// Migrate makes the tables from ammit's own DDL, statement by statement. A
-// column that is already there, or a statement only Postgres has, is not an
-// error: the schema is the same one, brought as far as SQLite can carry it.
 func Migrate(db *sql.DB, ddl ...string) error {
 	for _, block := range ddl {
 		for _, stmt := range splitStatements(block) {
@@ -95,7 +76,6 @@ func Migrate(db *sql.DB, ddl ...string) error {
 	return nil
 }
 
-// UniqueViolation is SQLite's word for Postgres's 23505.
 func UniqueViolation(err error) bool {
 	var se *sqlite.Error
 	if !errors.As(err, &se) {
@@ -111,8 +91,6 @@ func firstLine(s string) string {
 	}
 	return s
 }
-
-// ---- DDL ----------------------------------------------------------------
 
 var (
 	reIdentityPK = regexp.MustCompile(`(?i)\bbigint\s+GENERATED\s+BY\s+DEFAULT\s+AS\s+IDENTITY\s+PRIMARY\s+KEY`)
@@ -150,7 +128,6 @@ func translateDDL(stmt string) string {
 	return Translate(bare)
 }
 
-// stripComments drops -- comments outside quotes.
 func stripComments(q string) string {
 	var b strings.Builder
 	for pos := 0; pos < len(q); pos++ {
@@ -172,8 +149,6 @@ func stripComments(q string) string {
 	return b.String()
 }
 
-// splitStatements cuts a block of DDL at the semicolons outside quotes and
-// $$ bodies.
 func splitStatements(block string) []string {
 	var out []string
 	start := 0
@@ -204,7 +179,6 @@ func splitStatements(block string) []string {
 	return out
 }
 
-// skipQuoted is the index just past the quoted string or identifier at i.
 func skipQuoted(q string, i int) int {
 	quote := q[i]
 	pos := i + 1
@@ -221,15 +195,11 @@ func skipQuoted(q string, i int) int {
 	return len(q)
 }
 
-// ---- queries ------------------------------------------------------------
-
 var (
 	cacheMu sync.RWMutex
 	cache   = map[string]string{}
 )
 
-// Translate is a Postgres spelling of an ammit query in SQLite's words. The
-// placeholders stay SQLite's own (? and ?N, as the queries are written).
 func Translate(q string) string {
 	cacheMu.RLock()
 	translated, ok := cache[q]
@@ -279,8 +249,7 @@ func translate(q string) string {
 		return "SELECT 1"
 	}
 	rewritten := q
-	// jsonb_array_elements(x) WITH ORDINALITY AS r(v, ord): json_each's
-	// value is v, its key (from 0) is ord - 1.
+
 	if match := reArrayElems.FindStringSubmatch(rewritten); match != nil {
 		alias, elems, ord := match[2], match[3], match[4]
 		rewritten = strings.Replace(rewritten, match[0], "json_each("+match[1]+") AS "+alias, 1)
@@ -301,10 +270,10 @@ func translate(q string) string {
 		c = reStrpos.ReplaceAllString(c, "instr(")
 		return c
 	})
-	// UPDATE t a SET / DELETE FROM t a WHERE: SQLite names an alias with AS.
+
 	if match := reUpdateAlias.FindStringSubmatch(rewritten); match != nil {
 		rewritten = reUpdateAlias.ReplaceAllString(rewritten, "$1 AS $2 SET")
-		// RETURNING names the modified table's columns bare.
+
 		if returning := strings.LastIndex(strings.ToUpper(rewritten), "RETURNING "); returning > 0 {
 			rewritten = rewritten[:returning] + strings.ReplaceAll(rewritten[returning:], match[2]+".", "")
 		}
@@ -313,11 +282,9 @@ func translate(q string) string {
 	rewritten = reStringAggD.ReplaceAllString(rewritten, "group_concat(DISTINCT $1)")
 	rewritten = reStringAgg.ReplaceAllString(rewritten, "group_concat(")
 	rewritten = reToChar.ReplaceAllString(rewritten, "strftime('%Y-%m-%d', $1, 'unixepoch')")
-	// DISTINCT ON (k) cols FROM t WHERE w ORDER BY k, o DESC) - the last row of
-	// each k by o: SQLite's bare columns beside max(o) are that row's.
+
 	rewritten = reDistinctOn.ReplaceAllString(rewritten, "SELECT $2, max($6) FROM $3 WHERE $4 GROUP BY $1)")
-	// INSERT ... SELECT ... ON CONFLICT DO NOTHING: SQLite cannot parse the
-	// clause after a SELECT with no WHERE; OR IGNORE says the same.
+
 	if reInsertInto.MatchString(rewritten) && reConflictNil.MatchString(rewritten) {
 		rewritten = reConflictNil.ReplaceAllString(rewritten, "")
 		rewritten = reInsertInto.ReplaceAllString(rewritten, "INSERT OR IGNORE INTO")
@@ -325,7 +292,6 @@ func translate(q string) string {
 	return rewritten
 }
 
-// codeOnly applies f to the parts of q outside quoted strings and identifiers.
 func codeOnly(q string, f func(string) string) string {
 	var b strings.Builder
 	start := 0
@@ -343,7 +309,6 @@ func codeOnly(q string, f func(string) string) string {
 	return b.String()
 }
 
-// casts turns every operand::type into CAST(operand AS type), outside quotes.
 func casts(q string) string {
 	if !strings.Contains(q, "::") {
 		return q
@@ -374,10 +339,6 @@ func casts(q string) string {
 	return string(rewritten)
 }
 
-// arrows turns every x->'key' (not ->>) into json_extract(x, '$."key"'):
-// Postgres's -> hands over a jsonb that ammit reads the way it read SQLite's
-// json_extract (db.go sqlCell), and json_extract is that answer in SQLite,
-// where -> would be the JSON text.
 func arrows(q string) string {
 	if !strings.Contains(q, "->'") {
 		return q
@@ -414,7 +375,6 @@ var castTypes = []struct{ pg, lite string }{
 	{"varchar", "TEXT"}, {"bytea", "BLOB"},
 }
 
-// castType reads the type after ::, and how many bytes it took.
 func castType(s string) (string, int) {
 	low := strings.ToLower(s)
 	for _, cast := range castTypes {
@@ -433,9 +393,6 @@ func isWord(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// operandStart is where the operand that ends out begins: a parenthesised
-// group with the function name before it, a quoted literal, or a run of name
-// characters (identifier, number, placeholder, a.b).
 func operandStart(out []byte) int {
 	pos := len(out) - 1
 	for pos >= 0 && out[pos] == ' ' {
@@ -482,8 +439,6 @@ func operandStart(out []byte) int {
 	}
 	return pos + 1
 }
-
-// ---- functions SQLite has no word for -----------------------------------
 
 func registerFunctions() {
 	sqlite.MustRegisterDeterministicScalarFunction("jnum", 1, func(_ *sqlite.FunctionContext, a []driver.Value) (driver.Value, error) {
@@ -599,9 +554,6 @@ func num(v driver.Value) (float64, bool) {
 	return 0, false
 }
 
-// jnum is schema.go's jnum on a JSON value as SQLite's -> hands it over (its
-// JSON text), or on a plain SQL value: a number is itself, a boolean 1 or 0,
-// a string that reads as a number that number, anything else NULL.
 func jnum(v driver.Value) driver.Value {
 	switch typed := v.(type) {
 	case nil:

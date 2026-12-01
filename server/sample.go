@@ -11,18 +11,6 @@ import (
 	"time"
 )
 
-// What the pipeline is costing in machine, taken from outside it.
-//
-// A run that swells to eight gigabytes and gets killed by the kernel leaves the
-// same evidence as a run that hung: nothing. The process that could have said so
-// is the one that died. So the memory is read from out here, on the same tick as
-// everything else, and it lands in the same table as the turns and the spend —
-// which is what lets a chart put "this phase" and "four gigabytes" on one axis.
-//
-// The container client is in the image already, because the actions need one.
-// Reading the numbers through it rather than through the Docker API keeps this
-// file short and keeps the service honest about its one dependency.
-
 type sample struct {
 	container string
 	memoryMB  float64
@@ -31,13 +19,6 @@ type sample struct {
 	pids      int
 }
 
-// sampleMachine asks the container client for one reading of everything running.
-//
-// Bounded, because this is a call out to a daemon that has its own bad days.
-// Unbounded it took minutes whenever images were being built, and it took the
-// whole judging loop with it: no readings, no verdicts, no timeouts enforced —
-// the watchdog wedged by exactly the kind of call it exists to catch in others.
-// A reading that is late is worth nothing anyway; the next tick will take one.
 func sampleMachine(match string) []sample {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -73,7 +54,6 @@ func sampleMachine(match string) []sample {
 	return taken
 }
 
-// megabytes reads "1.53GiB", "512MiB", "980kB" the way the client prints them.
 func megabytes(text string) float64 {
 	text = strings.TrimSpace(text)
 	cut := strings.IndexFunc(text, func(r rune) bool {
@@ -109,18 +89,6 @@ func percent(text string) float64 {
 	return parsed
 }
 
-// netProbe is one TLS handshake to the API host, timed. The evening of 28
-// August cost a run three hours: streams died mid-response, hung turns went
-// to 925s at p99 - and the only way to know afterwards was to reverse it out
-// of request spans. A probe on the sampling tick, in the same table as the
-// turns, makes "was it the network" one query, and joins latency against the
-// run's own pace: samples carry the open run, so a chart can put "the probe
-// went to four seconds" and "the turns stopped" on one axis.
-//
-// A handshake, not a ping: it walks DNS, TCP and TLS - the same road every
-// model request takes - and needs no credentials. It cannot see a stream cut
-// mid-response, so a healthy probe beside a sick run still means "look past
-// the network"; a sick probe means stop blaming the code.
 func netProbe(host string) (float64, bool) {
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	started := time.Now()
@@ -144,12 +112,6 @@ func netProbe(host string) (float64, bool) {
 
 var lastSample float64
 
-// keepSamples records one reading, no more often than the config asks for, and
-// judges it against limits.memory_mb. The reading is not attributed to a run:
-// several branches share a worker, and a number that claims to know which of
-// them ate the memory would be a number making something up. The charts join a
-// sample to whatever phase and session were open at that moment, which is a
-// claim about time and can be checked.
 func keepSamples(conf Config) {
 	every, ok := conf.num("sample", "every")
 	if !ok {
@@ -165,11 +127,7 @@ func keepSamples(conf Config) {
 	lastSample = now
 
 	limit, hasLimit := conf.num("limits", "memory_mb")
-	// Whose memory this is. Thirty-two thousand samples were written with no run
-	// at all — every sample this database holds — so the memory a run used could
-	// not be asked for, only guessed at from the clock. A sample taken while one
-	// run is going is that run's; with none going it is the machine idling, which
-	// is worth keeping and worth being able to tell apart.
+
 	inRun := ""
 	if open := openRuns(); len(open) == 1 {
 		inRun = open[0].run
