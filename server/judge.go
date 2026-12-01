@@ -1169,8 +1169,6 @@ func whereOf(payload string) string {
 		`->'tags'->'resolved'->>'where', ` + payload + `->'tags'->'params'->>'where')`
 }
 
-// hostRun is a run that does not run in the runner container: its run_start
-// says a `where` that a stand in stands.yml sends.
 func hostRun(run string) bool {
 	mu.Lock()
 	defer mu.Unlock()
