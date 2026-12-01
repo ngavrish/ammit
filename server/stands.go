@@ -16,7 +16,7 @@ import (
 //	  priority: 1                                 # lower is tried first
 //	  default: yes                                # runs that name no `where` are this stand's
 //	local:
-//	  starter: http://host.docker.internal:8091/api/run
+//	  starter: http://host.docker.internal:PORT/api/run
 //	  where: local                                # sent in the payload, and the tag its runs carry
 //
 // Nothing in the queue names a stand: it walks this list.

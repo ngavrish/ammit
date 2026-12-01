@@ -7,7 +7,7 @@ docker:
   priority: 1
   default: yes                            # runs without a `where` are counted here
 local:
-  starter: http://host.docker.internal:8091/api/run
+  starter: http://host.docker.internal:PORT/api/run
   slots: 1
   priority: 2
   where: local
