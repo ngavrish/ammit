@@ -963,7 +963,7 @@ func answerDrop(d *dropFact, conf Config, limit float64) {
 
 	if networkRefused(d) {
 		wdSay(d.run, d.phase, "recorded", d.cause, spentCycles(root), limit, nil,
-			"the workspace refuses this machine's network (ingress network policy); "+
+			"this machine's network is refused or down (ingress network policy, or the product hosts stopped resolving); "+
 				"no fix is queued - code does not change a network")
 		return
 	}
@@ -2293,23 +2293,26 @@ func poolBack(run string) float64 {
 }
 
 func networkRefused(d *dropFact) bool {
-	const refusal = "ingress network policy"
-	if strings.Contains(strings.Join(d.evidence, "\n"), refusal) {
-		return true
-	}
+	refusals := []string{"ingress network policy", "NetworkOutage"}
 	var summary string
 	mu.Lock()
 	settleScan(db.QueryRow(`SELECT coalesce(summary,'') FROM runs WHERE run=?`, d.run).Scan(&summary))
 	mu.Unlock()
-	if strings.Contains(summary, refusal) {
-		return true
+	text := strings.Join(d.evidence, "\n") + "\n" + summary
+	for _, refusal := range refusals {
+		if strings.Contains(text, refusal) {
+			return true
+		}
+		var count int
+		mu.Lock()
+		settleScan(db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND payload::text ILIKE ?`,
+			d.run, "%"+refusal+"%").Scan(&count))
+		mu.Unlock()
+		if count > 0 {
+			return true
+		}
 	}
-	var n int
-	mu.Lock()
-	settleScan(db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND payload::text ILIKE ?`,
-		d.run, "%"+refusal+"%").Scan(&n))
-	mu.Unlock()
-	return n > 0
+	return false
 }
 
 func mergeConflict(out string) bool {
