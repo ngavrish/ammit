@@ -71,6 +71,9 @@ func keepOne(ticket string, conf Config) {
 	if poolBack(run) > wdNow() {
 		return
 	}
+	if outageHostsDown(summary) {
+		return
+	}
 	switch {
 	case verdict == "PASS" || verdict == "FAIL" || verdict == "PARTIAL":
 		return

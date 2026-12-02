@@ -2292,6 +2292,25 @@ func poolBack(run string) float64 {
 	return back
 }
 
+var outageHostPattern = regexp.MustCompile(`[a-z0-9][a-z0-9.-]*\.[a-z]{2,}`)
+
+func outageHostsDown(summary string) bool {
+	if !strings.Contains(summary, "NetworkOutage") {
+		return false
+	}
+	_, hostsPart, found := strings.Cut(summary, "resolving")
+	if !found {
+		return false
+	}
+	hostsPart, _, _ = strings.Cut(hostsPart, "(")
+	for _, host := range outageHostPattern.FindAllString(hostsPart, -1) {
+		if _, reachable := netProbe(host + ":443"); !reachable {
+			return true
+		}
+	}
+	return false
+}
+
 func networkRefused(d *dropFact) bool {
 	refusals := []string{"ingress network policy", "NetworkOutage"}
 	var summary string
