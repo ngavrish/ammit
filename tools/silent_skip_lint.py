@@ -13,7 +13,7 @@ def main() -> int:
         reported = subprocess.run([binary, *paths], capture_output=True, text=True, check=True).stdout.split()
     if reported:
         print("\n".join(f"{where}: a branch whose only statement is a bare return skips without saying why; "
-                        "say it, or mark the line with `why:`" for where in reported))
+                        "say it by returning the outcome to the caller (a `why:` line is accepted only in an http handler and in clients/go)" for where in reported))
         print(f"SILENT SKIP RED: {len(reported)} silent skip(s)")
         return 1
     print("SILENT SKIP GREEN: every skip in every Go file says why")

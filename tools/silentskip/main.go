@@ -26,6 +26,14 @@ func main() {
 				}
 			}
 		}
+		excusable := strings.Contains(path, "clients/go/")
+		var handlers []*ast.FuncLit
+		ast.Inspect(file, func(node ast.Node) bool {
+			if literal, isLiteral := node.(*ast.FuncLit); isLiteral && takesResponseWriter(literal) {
+				handlers = append(handlers, literal)
+			}
+			return true
+		})
 		ast.Inspect(file, func(node ast.Node) bool {
 			var body []ast.Stmt
 			switch branch := node.(type) {
@@ -44,10 +52,25 @@ func main() {
 				return true
 			}
 			lineNumber := fileSet.Position(skip.Pos()).Line
-			if !reasoned[lineNumber] {
+			inHandler := excusable
+			for _, handler := range handlers {
+				if skip.Pos() >= handler.Pos() && skip.End() <= handler.End() {
+					inHandler = true
+				}
+			}
+			if !(reasoned[lineNumber] && inHandler) {
 				fmt.Printf("%s:%d\n", path, lineNumber)
 			}
 			return true
 		})
 	}
+}
+
+func takesResponseWriter(literal *ast.FuncLit) bool {
+	for _, param := range literal.Type.Params.List {
+		if selector, isSelector := param.Type.(*ast.SelectorExpr); isSelector && selector.Sel.Name == "ResponseWriter" {
+			return true
+		}
+	}
+	return false
 }

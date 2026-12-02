@@ -104,16 +104,15 @@ func closeAction(x querier, id int64, state, why string) {
 
 var actionSaid sync.Map
 
-func sayHeldOnce(asker, ticket string, holder *ticketAction) {
+func sayHeldOnce(asker, ticket string, holder *ticketAction) string {
 	if holder == nil {
-		// why: no holder, nothing to say
-		return
+		return "no holder, nothing to say"
 	}
 	if _, alreadySaid := actionSaid.LoadOrStore(fmt.Sprintf("%s|%s|%d", asker, ticket, holder.id), true); alreadySaid {
-		// why: this holder was already said once
-		return
+		return "this holder was already said once"
 	}
 	log.Printf("ammit: %s leaves %s alone: it is held by %s", asker, ticket, holder)
+	return ""
 }
 
 func queueUnderAction(ticket, owner, run, payload string) (int64, *ticketAction) {
@@ -352,7 +351,7 @@ func openStop(run, name, owner string) int64 {
 		if holder != nil && holder.kind == actStop {
 			_ = txn.Rollback()
 			if holder.run != run {
-				sayHeldOnce("the stop of "+shortRun(run), ticket, holder)
+				noteSkip("sayHeldOnce", sayHeldOnce("the stop of "+shortRun(run), ticket, holder))
 			}
 			return 0
 		}
@@ -381,14 +380,14 @@ func openStop(run, name, owner string) int64 {
 	return 0
 }
 
-func stopNotSent(id int64, said string) {
+func stopNotSent(id int64, said string) string {
 	if id == 0 {
-		// why: no action was opened, nothing to stop
-		return
+		return "no action was opened, nothing to stop"
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	closeAction(db, id, "failed", "the stop command failed: "+said)
+	return ""
 }
 
 func closeStopsOf(run string, at float64) {
@@ -403,7 +402,7 @@ func closeResumesStarted(run string, at float64) {
 	                           AND q.id = a.queue_id AND q.run = ?`, at, run)
 }
 
-func sweepActions(conf Config) {
+func sweepActions(conf Config) string {
 	now := wdNow()
 	moving := `('` + strings.Join(wdMoving, "','") + `')`
 	closes := []string{
@@ -484,8 +483,7 @@ func sweepActions(conf Config) {
 		limit = 300
 	}
 	if limit <= 0 {
-		// why: a zero limit means the sweep is off
-		return
+		return "a zero limit means the sweep is off"
 	}
 
 	uptime := nowWall() - upSince()
@@ -506,4 +504,5 @@ func sweepActions(conf Config) {
 		finish(stop.run, "BLOCKED", why)
 		judge("run", stop.run, stop.ticket, "timeouts.run_close", limit, waited, "closed", why)
 	}
+	return ""
 }

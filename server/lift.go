@@ -6,7 +6,7 @@ import (
 )
 
 func lift(id int64, at float64, e event) {
-	liftAnswer(id, at, e)
+	noteSkip("liftAnswer", liftAnswer(id, at, e))
 	switch e.s("kind") {
 	case "turn":
 

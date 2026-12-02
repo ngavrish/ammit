@@ -156,7 +156,7 @@ func ollamaEmbed(ctx context.Context, inputs []string, query bool) ([][]float32,
 		return nil, model, fmt.Errorf("embed %s: %d vectors for %d inputs", model, len(out.Embeddings), len(inputs))
 	}
 	for _, vector := range out.Embeddings {
-		kbNormalize(vector)
+		noteSkip("kbNormalize", kbNormalize(vector))
 	}
 
 	if kbPrefix(model, true) != "" {
@@ -165,19 +165,19 @@ func ollamaEmbed(ctx context.Context, inputs []string, query bool) ([][]float32,
 	return out.Embeddings, model, nil
 }
 
-func kbNormalize(v []float32) {
+func kbNormalize(v []float32) string {
 	var s float64
 	for _, component := range v {
 		s += float64(component) * float64(component)
 	}
 	if s == 0 {
-		// why: a zero vector has no direction to normalise
-		return
+		return "a zero vector has no direction to normalise"
 	}
 	scale := float32(1 / math.Sqrt(s))
 	for index := range v {
 		v[index] *= scale
 	}
+	return ""
 }
 
 func kbVecBlob(v []float32) []byte {
@@ -387,7 +387,7 @@ func kbSortedKinds() []string {
 	return kinds
 }
 
-func kbBackfill(ctx context.Context, mu *sync.Mutex, project, model string) {
+func kbBackfill(ctx context.Context, mu *sync.Mutex, project, model string) string {
 	mu.Lock()
 	defer mu.Unlock()
 	var ids []int64
@@ -401,22 +401,22 @@ func kbBackfill(ctx context.Context, mu *sync.Mutex, project, model string) {
 	}, `SELECT id, text FROM kb_chunks WHERE project = ? AND (vec IS NULL OR model IS DISTINCT FROM ?) LIMIT 64`, project, model)
 	if err != nil {
 		log.Printf("ammit: kb re-embed could not list stale chunks: %v", err)
-		return
+		return ""
 	}
 	if len(ids) == 0 {
-		// why: every chunk already has the current model's vector
-		return
+		return "every chunk already has the current model's vector"
 	}
 	mu.Unlock()
 	vecs, model, err := kbEmbedder(ctx, texts, false)
 	mu.Lock()
 	if err != nil {
 		log.Printf("ammit: kb re-embed failed: %v", err)
-		return
+		return ""
 	}
 	for index, id := range ids {
 		_, _ = db.ExecContext(ctx, `UPDATE kb_chunks SET model = ?, vec = ? WHERE id = ?`, model, kbVecBlob(vecs[index]), id)
 	}
+	return ""
 }
 
 type kbHit struct {
@@ -467,7 +467,7 @@ func askKB(mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	queryVecs, model, eerr := kbEmbedder(ctx, []string{in.Q}, true)
 	if eerr == nil {
-		kbBackfill(ctx, mu, in.Project, model)
+		noteSkip("kbBackfill", kbBackfill(ctx, mu, in.Project, model))
 	}
 	mu.Lock()
 	defer mu.Unlock()
