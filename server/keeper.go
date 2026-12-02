@@ -6,6 +6,7 @@ import (
 	"log"
 	"regexp"
 	"strings"
+	"time"
 )
 
 func keepTick(conf Config) {
@@ -68,25 +69,30 @@ func keepOne(ticket string, conf Config) {
 		return
 	}
 
-	if poolBack(run) > wdNow() {
+	if back := poolBack(run); back > wdNow() {
+		saySkipOnce(ticket, run, "every account is spent until "+time.Unix(int64(back), 0).Format("15:04"))
 		return
 	}
 	if hosts := outageHostsDown(run); len(hosts) > 0 {
-		sayKeeperWaitsOnce(ticket, run, "its hosts still do not answer: "+strings.Join(hosts, ", "))
+		saySkipOnce(ticket, run, "its hosts still do not answer: "+strings.Join(hosts, ", "))
 		return
 	}
 	switch {
 	case verdict == "PASS" || verdict == "FAIL" || verdict == "PARTIAL":
+		saySkipOnce(ticket, run, "the run ended "+verdict+", which is a verdict, not a drop")
 		return
 	case strings.Contains(summary, "waits for a person's approval"):
+		saySkipOnce(ticket, run, "its report waits for a person's approval")
 		return
 	}
 	facts, err := readRunFacts(run)
 	if err != nil {
+		saySkipOnce(ticket, run, "its record could not be read: "+err.Error())
 		return
 	}
 
 	if _, byHand := stoppedByHand(facts); byHand {
+		saySkipOnce(ticket, run, "a person stopped it")
 		return
 	}
 
@@ -247,9 +253,9 @@ func alertRefusedOnce(ticket, run string, conf Config) {
 	log.Printf("ammit: %s", note)
 }
 
-func sayKeeperWaitsOnce(ticket, run, reason string) {
-	if _, alreadySaid := actionSaid.LoadOrStore("keeper-waits|"+run+"|"+reason, true); alreadySaid {
+func saySkipOnce(ticket, run, reason string) {
+	if _, alreadySaid := actionSaid.LoadOrStore("keeper-skips|"+run+"|"+reason, true); alreadySaid {
 		return
 	}
-	log.Printf("ammit: keeper does not resume %s after %s: %s", ticket, shortRun(run), reason)
+	log.Printf("ammit: keeper leaves %s alone after %s: %s", ticket, shortRun(run), reason)
 }
