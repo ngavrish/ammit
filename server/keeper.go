@@ -9,17 +9,17 @@ import (
 	"time"
 )
 
-func keepTick(conf Config) string {
+func keepTick(conf Config) error {
 	tickets := conf.str("watchdog", "keep", "")
 	if strings.TrimSpace(tickets) == "" || handsOff(conf) {
-		return "watchdog.keep lists no ticket, or the watchdog is off"
+		return skipped("watchdog.keep lists no ticket, or the watchdog is off")
 	}
 	every, ok := conf.num("watchdog", "keep_every")
 	if !ok || every <= 0 {
 		every = 900
 	}
 	if last, known := wdMeta("keep_at"); known && wdNow()-last < every {
-		return "the keeper ran less than keep_every ago"
+		return skipped("the keeper ran less than keep_every ago")
 	}
 	wdPutMeta("keep_at", wdNow())
 	list := strings.Split(tickets, ",")
@@ -31,7 +31,7 @@ func keepTick(conf Config) string {
 			noteSkip("keepOne "+ticket, keepOne(ticket, conf))
 		}
 	}
-	return ""
+	return nil
 }
 
 func recentTickets() []string {
@@ -55,7 +55,7 @@ func recentTickets() []string {
 	return out
 }
 
-func keepOne(ticket string, conf Config) string {
+func keepOne(ticket string, conf Config) error {
 	mu.Lock()
 	var busy int
 	settleScan(db.QueryRow(`SELECT (SELECT count(*) FROM runs WHERE name=? AND finished IS NULL)
@@ -67,34 +67,34 @@ func keepOne(ticket string, conf Config) string {
 		ticket).Scan(&run, &verdict, &summary))
 	mu.Unlock()
 	if busy > 0 || run == "" {
-		return "the ticket is running or queued, or has no ended run"
+		return skipped("the ticket is running or queued, or has no ended run")
 	}
 
 	if back := poolBack(run); back > wdNow() {
 		saySkipOnce(ticket, run, "every account is spent until "+time.Unix(int64(back), 0).Format("15:04"))
-		return ""
+		return nil
 	}
 	if hosts := outageHostsDown(run); len(hosts) > 0 {
 		saySkipOnce(ticket, run, "its hosts still do not answer: "+strings.Join(hosts, ", "))
-		return ""
+		return nil
 	}
 	switch {
 	case verdict == "PASS" || verdict == "FAIL" || verdict == "PARTIAL":
 		saySkipOnce(ticket, run, "the run ended "+verdict+", which is a verdict, not a drop")
-		return ""
+		return nil
 	case strings.Contains(summary, "waits for a person's approval"):
 		saySkipOnce(ticket, run, "its report waits for a person's approval")
-		return ""
+		return nil
 	}
 	facts, err := readRunFacts(run)
 	if err != nil {
 		saySkipOnce(ticket, run, "its record could not be read: "+err.Error())
-		return ""
+		return nil
 	}
 
 	if _, byHand := stoppedByHand(facts); byHand {
 		saySkipOnce(ticket, run, "a person stopped it")
-		return ""
+		return nil
 	}
 
 	mu.Lock()
@@ -102,11 +102,11 @@ func keepOne(ticket string, conf Config) string {
 	mu.Unlock()
 	if holder != nil {
 		noteSkip("sayHeldOnce", sayHeldOnce("keeper", ticket, holder))
-		return ""
+		return nil
 	}
 	phase := resumeFrom(facts)
 	if handToFixer(ticket, facts, phase, conf) {
-		return "the watchdog fix takes the ticket over; it says so itself"
+		return skipped("the watchdog fix takes the ticket over; it says so itself")
 	}
 	payloadMap := map[string]any{"key": ticket, "rerun": "resume", "source_run": run}
 	if facts.mode != "" {
@@ -122,19 +122,19 @@ func keepOne(ticket string, conf Config) string {
 
 	if refusedResumes(ticket, run) >= 3 {
 		noteSkip("alertRefusedOnce", alertRefusedOnce(ticket, run, conf))
-		return ""
+		return nil
 	}
 
 	queueID, holder := queueUnderAction(ticket, "keeper", run, string(payload))
 	if queueID == 0 {
 		noteSkip("sayHeldOnce", sayHeldOnce("keeper", ticket, holder))
-		return ""
+		return nil
 	}
 	note := fmt.Sprintf("keeper: %s was lying since run %s ended %s; resume queued from %s (queue %d)",
 		ticket, shortRun(run), orDash(verdict), orDash(phase), queueID)
 	store(event{"kind": "keeper", "run": run, "text": note})
 	log.Printf("ammit: %s", note)
-	return ""
+	return nil
 }
 
 var blockedNoise = regexp.MustCompile(`\b[0-9a-f]{8,}\b|[0-9]+(\.[0-9]+)?`)
@@ -230,10 +230,10 @@ func refusedResumes(ticket, run string) int {
 	return n
 }
 
-func alertRefusedOnce(ticket, run string, conf Config) string {
+func alertRefusedOnce(ticket, run string, conf Config) error {
 	refusedKey := "refused:" + run
 	if _, alerted := wdMeta(refusedKey); alerted {
-		return "this run's refusal was already alerted"
+		return skipped("this run's refusal was already alerted")
 	}
 	wdSetMeta(refusedKey, wdNow())
 	var why string
@@ -253,7 +253,7 @@ func alertRefusedOnce(ticket, run string, conf Config) string {
 	judge("run", run, ticket, "keeper.refused", 3, 3, "notify", act("notify", conf, ctx))
 	store(event{"kind": "keeper", "run": run, "text": note})
 	log.Printf("ammit: %s", note)
-	return ""
+	return nil
 }
 
 func saySkipOnce(ticket, run, reason string) {

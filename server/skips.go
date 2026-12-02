@@ -7,10 +7,17 @@ import (
 
 var skipsNoted sync.Map
 
-func noteSkip(who, reason string) {
-	lastReason, spoken := skipsNoted.Load(who)
-	if reason != "" && (!spoken || lastReason != reason) {
-		skipsNoted.Store(who, reason)
-		log.Printf("ammit: %s skipped: %s", who, reason)
+type skipped string
+
+func (reason skipped) Error() string { return string(reason) }
+
+func noteSkip(who string, outcome error) {
+	if outcome == nil {
+		return
+	}
+	lastOutcome, spoken := skipsNoted.Load(who)
+	if !spoken || lastOutcome != outcome.Error() {
+		skipsNoted.Store(who, outcome.Error())
+		log.Printf("ammit: %s skipped: %v", who, outcome)
 	}
 }

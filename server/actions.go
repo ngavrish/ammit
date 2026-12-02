@@ -104,15 +104,15 @@ func closeAction(x querier, id int64, state, why string) {
 
 var actionSaid sync.Map
 
-func sayHeldOnce(asker, ticket string, holder *ticketAction) string {
+func sayHeldOnce(asker, ticket string, holder *ticketAction) error {
 	if holder == nil {
-		return "no holder, nothing to say"
+		return skipped("no holder, nothing to say")
 	}
 	if _, alreadySaid := actionSaid.LoadOrStore(fmt.Sprintf("%s|%s|%d", asker, ticket, holder.id), true); alreadySaid {
-		return "this holder was already said once"
+		return skipped("this holder was already said once")
 	}
 	log.Printf("ammit: %s leaves %s alone: it is held by %s", asker, ticket, holder)
-	return ""
+	return nil
 }
 
 func queueUnderAction(ticket, owner, run, payload string) (int64, *ticketAction) {
@@ -380,14 +380,14 @@ func openStop(run, name, owner string) int64 {
 	return 0
 }
 
-func stopNotSent(id int64, said string) string {
+func stopNotSent(id int64, said string) error {
 	if id == 0 {
-		return "no action was opened, nothing to stop"
+		return skipped("no action was opened, nothing to stop")
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	closeAction(db, id, "failed", "the stop command failed: "+said)
-	return ""
+	return nil
 }
 
 func closeStopsOf(run string, at float64) {
@@ -402,7 +402,7 @@ func closeResumesStarted(run string, at float64) {
 	                           AND q.id = a.queue_id AND q.run = ?`, at, run)
 }
 
-func sweepActions(conf Config) string {
+func sweepActions(conf Config) error {
 	now := wdNow()
 	moving := `('` + strings.Join(wdMoving, "','") + `')`
 	closes := []string{
@@ -483,7 +483,7 @@ func sweepActions(conf Config) string {
 		limit = 300
 	}
 	if limit <= 0 {
-		return "a zero limit means the sweep is off"
+		return skipped("a zero limit means the sweep is off")
 	}
 
 	uptime := nowWall() - upSince()
@@ -504,5 +504,5 @@ func sweepActions(conf Config) string {
 		finish(stop.run, "BLOCKED", why)
 		judge("run", stop.run, stop.ticket, "timeouts.run_close", limit, waited, "closed", why)
 	}
-	return ""
+	return nil
 }

@@ -7,13 +7,13 @@ import (
 
 var cooledFor = -1.0
 
-func cooldown(conf Config) string {
+func cooldown(conf Config) error {
 	idle, ok := conf.num("timeouts", "idle")
 	if !ok || idle <= 0 {
-		return "timeouts.idle is unset or not positive: no cooldown"
+		return skipped("timeouts.idle is unset or not positive: no cooldown")
 	}
 	if len(openRuns()) > 0 {
-		return "a run is open: the stand is not idle"
+		return skipped("a run is open: the stand is not idle")
 	}
 	var pending int
 	var lastRun, lastQueued float64
@@ -25,7 +25,7 @@ func cooldown(conf Config) string {
 		Scan(&lastQueued))
 	mu.Unlock()
 	if pending > 0 {
-		return "a run is queued: the stand is not idle"
+		return skipped("a run is queued: the stand is not idle")
 	}
 	last := lastRun
 	if lastQueued > last {
@@ -36,11 +36,11 @@ func cooldown(conf Config) string {
 		since = awake
 	}
 	if since <= idle || cooledFor == last {
-		return "not idle long enough, or this idle stretch was already cooled"
+		return skipped("not idle long enough, or this idle stretch was already cooled")
 	}
 	lastKey := fmt.Sprintf("%.0f", last)
 	if recently("timeouts.idle", lastKey, idle) {
-		return "this idle stretch was cooled recently"
+		return skipped("this idle stretch was cooled recently")
 	}
 	action := conf.str("actions", "on_idle", "cooldown")
 	ctx := map[string]string{"name": "stack", "run": "-"}
@@ -52,5 +52,5 @@ func cooldown(conf Config) string {
 	if !strings.HasPrefix(outcome, "failed") {
 		cooledFor = last
 	}
-	return ""
+	return nil
 }

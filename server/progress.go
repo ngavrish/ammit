@@ -31,14 +31,14 @@ func progressLoop(confPath, logPath string) {
 	}
 }
 
-func appendProgress(path, text string) string {
+func appendProgress(path, text string) error {
 	if path == "" {
-		return "no progress file is configured"
+		return skipped("no progress file is configured")
 	}
 	logFile, err := os.OpenFile(filepath.Clean(path), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		log.Printf("ammit: progress log %s: %v", path, err)
-		return ""
+		return nil
 	}
 	stamp := time.Now().UTC().Format("2006-01-02 15:04:05Z")
 	_, werr := fmt.Fprintf(logFile, "%s %s\n", stamp, strings.ReplaceAll(text, "\n", "\n    "))
@@ -48,7 +48,7 @@ func appendProgress(path, text string) string {
 	if werr != nil {
 		log.Printf("ammit: progress log %s: %v", path, werr)
 	}
-	return ""
+	return nil
 }
 
 func progressText(r openRun) string {

@@ -74,14 +74,14 @@ func (b *answerBatch) exec(q string, args ...any) {
 }
 
 func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent, wait, msg string,
-	seconds float64, retry bool, model string) string {
+	seconds float64, retry bool, model string) error {
 	if at > b.last {
 		b.last = at
 	}
 	agentID := agentKey{run, branch, agent}
 	if kind == "turn" {
 		if model == "" || model <= streamModels[agentID] {
-			return "a turn with no model, or one not newer than the last, adds nothing"
+			return skipped("a turn with no model, or one not newer than the last, adds nothing")
 		}
 		streamModels[agentID] = model
 		b.exec(`INSERT INTO model_of (run, branch, agent, model) VALUES (?,?,?,?)
@@ -107,10 +107,10 @@ func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent,
 			b.exec(`UPDATE `+table+` SET model=? WHERE run=? AND branch=? AND agent=? AND model IS DISTINCT FROM ?`,
 				model, run, branch, agent, model)
 		}
-		return ""
+		return nil
 	}
 	if kind != "request_end" {
-		return "only request_end closes a request"
+		return skipped("only request_end closes a request")
 	}
 	streamID := streamKey{run, branch, agent, phase}
 	stream := answerStreams[streamID]
@@ -123,11 +123,11 @@ func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent,
 	streamModel := streamModels[agentID]
 	if wait != "model" {
 		stream.seconds, stream.retry = 0, 0
-		return ""
+		return nil
 	}
 	if idle, ok := answerIdle[msg]; ok {
 		if idle == "" || seconds == 0 {
-			return "no idle time to add"
+			return skipped("no idle time to add")
 		}
 		b.exec(`INSERT INTO model_idle (event_id, at, day, run, branch, agent, phase, model, kind, seconds)
 		        VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
@@ -135,14 +135,14 @@ func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent,
 		if streamModel != "" {
 			b.dirty[bucket{dayOf(at), phase, streamModel}] = true
 		}
-		return ""
+		return nil
 	}
 	stream.seconds += seconds
 	if retry {
 		stream.retry += seconds
 	}
 	if msg != "AssistantMessage" {
-		return "only AssistantMessage closes a stream"
+		return skipped("only AssistantMessage closes a stream")
 	}
 	b.exec(`INSERT INTO model_answers (event_id, at, day, run, branch, agent, phase, model, seconds, retry_s)
 	        VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
@@ -151,7 +151,7 @@ func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent,
 		b.dirty[bucket{dayOf(at), phase, streamModel}] = true
 	}
 	stream.seconds, stream.retry = 0, 0
-	return ""
+	return nil
 }
 
 func (b *answerBatch) flush() {
@@ -184,19 +184,19 @@ func (b *answerBatch) flush() {
 	b.touched, b.dirty = map[streamKey]bool{}, map[bucket]bool{}
 }
 
-func liftAnswer(id int64, at float64, e event) string {
+func liftAnswer(id int64, at float64, e event) error {
 	if !answersLive {
-		return "the answers index is off"
+		return skipped("the answers index is off")
 	}
 	kind := e.s("kind")
 	if kind != "turn" && kind != "request_end" {
-		return "only turn and request_end events become answers"
+		return skipped("only turn and request_end events become answers")
 	}
 	batch := newAnswerBatch(db)
 	noteSkip("answerBatch.add", batch.add(id, at, kind, e.s("run"), e.s("branch"), e.s("phase"), e.s("agent"), e.s("wait"),
 		e.s("msg"), e.f("seconds"), strings.Contains(e.s("detail"), "api_retry"), e.s("model")))
 	batch.flush()
-	return ""
+	return nil
 }
 
 func backfillAnswers() {

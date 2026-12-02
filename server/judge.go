@@ -97,13 +97,13 @@ func endsRun(conf Config, action string) bool {
 	return false
 }
 
-func judgeRunEnd(run, name, verdict, summary string) string {
+func judgeRunEnd(run, name, verdict, summary string) error {
 	if run == "" || verdict == "" {
-		return "no run or no verdict to judge"
+		return skipped("no run or no verdict to judge")
 	}
 	switch strings.ToUpper(verdict) {
 	case "GREEN", "OK", "PASS", "PASSED":
-		return "a green verdict has nothing to judge"
+		return skipped("a green verdict has nothing to judge")
 	}
 	conf := loadConfig(env("AMMIT_CONFIG", "/config/limits.yml"))
 	action := conf.str("actions", "on_run_verdict", "notify")
@@ -114,12 +114,12 @@ func judgeRunEnd(run, name, verdict, summary string) string {
 	}
 	judge("run", run, name, "verdict."+strings.ToLower(verdict), 0, 0,
 		action, act(action, conf, ctx))
-	return ""
+	return nil
 }
 
-func judgeEmptyRun(run, verdict, summary string) string {
+func judgeEmptyRun(run, verdict, summary string) error {
 	if run == "" {
-		return "no run to judge"
+		return skipped("no run to judge")
 	}
 	conf := loadConfig(env("AMMIT_CONFIG", "/config/limits.yml"))
 	floor, ok := conf.num("limits", "turns_per_run_min")
@@ -127,7 +127,7 @@ func judgeEmptyRun(run, verdict, summary string) string {
 		floor = 1
 	}
 	if floor <= 0 {
-		return "the empty-run floor is off"
+		return skipped("the empty-run floor is off")
 	}
 	var turns float64
 	var started, finished sql.NullFloat64
@@ -136,7 +136,7 @@ func judgeEmptyRun(run, verdict, summary string) string {
 		run).Scan(&turns, &started, &finished))
 	mu.Unlock()
 	if turns >= floor {
-		return "the run did enough turns"
+		return skipped("the run did enough turns")
 	}
 	action := conf.str("actions", "on_turns_min", "warn")
 	ctx := map[string]string{"run": run, "verdict": verdict, "summary": summary}
@@ -151,7 +151,7 @@ func judgeEmptyRun(run, verdict, summary string) string {
 		floor, turns, action, act(action, conf, ctx))
 	log.Printf("ammit: run %s finished after %.0fs having taken %.0f turns: %s",
 		run, lived, turns, summary)
-	return ""
+	return nil
 }
 
 func stops(action string) bool {

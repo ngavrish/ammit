@@ -1291,15 +1291,15 @@ func main() {
 	log.Fatal(server.ListenAndServe())
 }
 
-func archive(conf Config) string {
+func archive(conf Config) error {
 	days, ok := conf.num("retention", "days")
 	if !ok {
-		return "retention.days is unset: nothing is archived"
+		return skipped("retention.days is unset: nothing is archived")
 	}
 	cutoff := float64(time.Now().Add(-time.Duration(days*24)*time.Hour).UnixNano()) / 1e9
 
 	if len(openRuns()) > 0 {
-		return "a run is open: archive when idle"
+		return skipped("a run is open: archive when idle")
 	}
 
 	mu.Lock()
@@ -1309,17 +1309,17 @@ func archive(conf Config) string {
 	if err := db.QueryRow(`SELECT count(*) FROM runs WHERE finished IS NOT NULL
 	                       AND finished < ?`, cutoff).Scan(&due); err != nil {
 		log.Printf("ammit: archive could not count the runs due: %v", err)
-		return ""
+		return nil
 	}
 	if due == 0 {
-		return "no ended run is older than the cutoff"
+		return skipped("no ended run is older than the cutoff")
 	}
 
 	ctx := context.Background()
 	txn, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		log.Printf("ammit: could not open the archive (%v)", err)
-		return ""
+		return nil
 	}
 	defer func() { _ = txn.Rollback() }()
 
@@ -1336,7 +1336,7 @@ func archive(conf Config) string {
 	} {
 		if _, err := txn.ExecContext(ctx, ddl); err != nil {
 			log.Printf("ammit: archive schema (%v)", err)
-			return ""
+			return nil
 		}
 	}
 
@@ -1364,16 +1364,16 @@ func archive(conf Config) string {
 	for _, move := range moves {
 		if _, err := txn.ExecContext(ctx, move, cutoff); err != nil {
 			log.Printf("ammit: archiving stopped (%v)", err)
-			return ""
+			return nil
 		}
 	}
 	if err := txn.Commit(); err != nil {
 		log.Printf("ammit: archiving stopped (%v)", err)
-		return ""
+		return nil
 	}
 
 	log.Printf("ammit: archived %d run(s) older than %.0f days into the archive schema", due, days)
-	return ""
+	return nil
 }
 
 func safeName(s string) string {

@@ -112,17 +112,17 @@ func netProbe(host string) (float64, bool) {
 
 var lastSample float64
 
-func keepSamples(conf Config) string {
+func keepSamples(conf Config) error {
 	every, ok := conf.num("sample", "every")
 	if !ok {
 		every = 60
 	}
 	if every <= 0 {
-		return "sample.every is not positive: sampling is off"
+		return skipped("sample.every is not positive: sampling is off")
 	}
 	now := float64(time.Now().UnixNano()) / 1e9
 	if now-lastSample < every {
-		return "sampled less than sample.every ago"
+		return skipped("sampled less than sample.every ago")
 	}
 	lastSample = now
 
@@ -171,7 +171,7 @@ func keepSamples(conf Config) string {
 		judge("container", "", machine.container, "limits.memory_mb", limit, machine.memoryMB,
 			action, act(action, conf, ctx))
 	}
-	return ""
+	return nil
 }
 
 func init() {
