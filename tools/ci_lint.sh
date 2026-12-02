@@ -17,6 +17,7 @@ step "golangci-lint ratchet" "$PY" tools/golint.py ${CI:+--require}
 step "python lint ratchet (ruff ALL + mypy strict)" "$PY" tools/py_lint.py
 step "no new comments" "$PY" tools/comment_lint.py
 step "names say what they hold, output is English" "$PY" tools/naming_lint.py --all
+step "no new silent skips" "$PY" tools/silent_skip_lint.py
 
 if [ ${#failed[@]} -gt 0 ]; then
   echo "CI LINT RED: ${failed[*]}"
