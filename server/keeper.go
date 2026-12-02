@@ -6,19 +6,20 @@ import (
 	"log"
 	"regexp"
 	"strings"
+	"time"
 )
 
-func keepTick(conf Config) {
+func keepTick(conf Config) error {
 	tickets := conf.str("watchdog", "keep", "")
 	if strings.TrimSpace(tickets) == "" || handsOff(conf) {
-		return
+		return skipped("watchdog.keep lists no ticket, or the watchdog is off")
 	}
 	every, ok := conf.num("watchdog", "keep_every")
 	if !ok || every <= 0 {
 		every = 900
 	}
 	if last, known := wdMeta("keep_at"); known && wdNow()-last < every {
-		return
+		return skipped("the keeper ran less than keep_every ago")
 	}
 	wdPutMeta("keep_at", wdNow())
 	list := strings.Split(tickets, ",")
@@ -27,9 +28,10 @@ func keepTick(conf Config) {
 	}
 	for _, ticket := range list {
 		if ticket = strings.TrimSpace(ticket); ticket != "" {
-			keepOne(ticket, conf)
+			noteSkip("keepOne "+ticket, keepOne(ticket, conf))
 		}
 	}
+	return nil
 }
 
 func recentTickets() []string {
@@ -53,7 +55,7 @@ func recentTickets() []string {
 	return out
 }
 
-func keepOne(ticket string, conf Config) {
+func keepOne(ticket string, conf Config) error {
 	mu.Lock()
 	var busy int
 	settleScan(db.QueryRow(`SELECT (SELECT count(*) FROM runs WHERE name=? AND finished IS NULL)
@@ -65,37 +67,40 @@ func keepOne(ticket string, conf Config) {
 		ticket).Scan(&run, &verdict, &summary))
 	mu.Unlock()
 	if busy > 0 || run == "" {
-		return
+		return skipped("the ticket is running or queued, or has no ended run")
 	}
 
-	if poolBack(run) > wdNow() {
-		return
+	if back := poolBack(run); back > wdNow() {
+		return skipped("every account is spent until " + time.Unix(int64(back), 0).Format("15:04"))
+	}
+	if hosts := outageHostsDown(run); len(hosts) > 0 {
+		return skipped("its hosts still do not answer: " + strings.Join(hosts, ", "))
 	}
 	switch {
 	case verdict == "PASS" || verdict == "FAIL" || verdict == "PARTIAL":
-		return
+		return skipped("the run ended " + verdict + ", which is a verdict, not a drop")
 	case strings.Contains(summary, "waits for a person's approval"):
-		return
+		return skipped("its report waits for a person's approval")
 	}
 	facts, err := readRunFacts(run)
 	if err != nil {
-		return
+		return fmt.Errorf("its record could not be read: %w", err)
 	}
 
 	if _, byHand := stoppedByHand(facts); byHand {
-		return
+		return skipped("a person stopped it")
 	}
 
 	mu.Lock()
 	holder := openActionOf(db, ticket, false)
 	mu.Unlock()
 	if holder != nil {
-		sayHeldOnce("keeper", ticket, holder)
-		return
+		noteSkip("sayHeldOnce", sayHeldOnce("keeper", ticket, holder))
+		return nil
 	}
 	phase := resumeFrom(facts)
 	if handToFixer(ticket, facts, phase, conf) {
-		return
+		return skipped("the watchdog fix takes the ticket over; it says so itself")
 	}
 	payloadMap := map[string]any{"key": ticket, "rerun": "resume", "source_run": run}
 	if facts.mode != "" {
@@ -110,19 +115,20 @@ func keepOne(ticket string, conf Config) {
 	payload, _ := json.Marshal(payloadMap)
 
 	if refusedResumes(ticket, run) >= 3 {
-		alertRefusedOnce(ticket, run, conf)
-		return
+		noteSkip("alertRefusedOnce", alertRefusedOnce(ticket, run, conf))
+		return nil
 	}
 
 	queueID, holder := queueUnderAction(ticket, "keeper", run, string(payload))
 	if queueID == 0 {
-		sayHeldOnce("keeper", ticket, holder)
-		return
+		noteSkip("sayHeldOnce", sayHeldOnce("keeper", ticket, holder))
+		return nil
 	}
 	note := fmt.Sprintf("keeper: %s was lying since run %s ended %s; resume queued from %s (queue %d)",
 		ticket, shortRun(run), orDash(verdict), orDash(phase), queueID)
 	store(event{"kind": "keeper", "run": run, "text": note})
 	log.Printf("ammit: %s", note)
+	return nil
 }
 
 var blockedNoise = regexp.MustCompile(`\b[0-9a-f]{8,}\b|[0-9]+(\.[0-9]+)?`)
@@ -218,10 +224,10 @@ func refusedResumes(ticket, run string) int {
 	return n
 }
 
-func alertRefusedOnce(ticket, run string, conf Config) {
+func alertRefusedOnce(ticket, run string, conf Config) error {
 	refusedKey := "refused:" + run
 	if _, alerted := wdMeta(refusedKey); alerted {
-		return
+		return skipped("this run's refusal was already alerted")
 	}
 	wdSetMeta(refusedKey, wdNow())
 	var why string
@@ -241,4 +247,5 @@ func alertRefusedOnce(ticket, run string, conf Config) {
 	judge("run", run, ticket, "keeper.refused", 3, 3, "notify", act("notify", conf, ctx))
 	store(event{"kind": "keeper", "run": run, "text": note})
 	log.Printf("ammit: %s", note)
+	return nil
 }

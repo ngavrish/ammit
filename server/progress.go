@@ -26,19 +26,19 @@ func progressLoop(confPath, logPath string) {
 		for _, openRun := range openRuns() {
 			progress := progressText(openRun)
 			store(event{"kind": "progress", "run": openRun.run, "text": progress})
-			appendProgress(logPath, progress)
+			noteSkip("appendProgress", appendProgress(logPath, progress))
 		}
 	}
 }
 
-func appendProgress(path, text string) {
+func appendProgress(path, text string) error {
 	if path == "" {
-		return
+		return skipped("no progress file is configured")
 	}
 	logFile, err := os.OpenFile(filepath.Clean(path), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		log.Printf("ammit: progress log %s: %v", path, err)
-		return
+		return nil
 	}
 	stamp := time.Now().UTC().Format("2006-01-02 15:04:05Z")
 	_, werr := fmt.Fprintf(logFile, "%s %s\n", stamp, strings.ReplaceAll(text, "\n", "\n    "))
@@ -48,6 +48,7 @@ func appendProgress(path, text string) {
 	if werr != nil {
 		log.Printf("ammit: progress log %s: %v", path, werr)
 	}
+	return nil
 }
 
 func progressText(r openRun) string {

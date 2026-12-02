@@ -97,13 +97,13 @@ func endsRun(conf Config, action string) bool {
 	return false
 }
 
-func judgeRunEnd(run, name, verdict, summary string) {
+func judgeRunEnd(run, name, verdict, summary string) error {
 	if run == "" || verdict == "" {
-		return
+		return skipped("no run or no verdict to judge")
 	}
 	switch strings.ToUpper(verdict) {
 	case "GREEN", "OK", "PASS", "PASSED":
-		return
+		return skipped("a green verdict has nothing to judge")
 	}
 	conf := loadConfig(env("AMMIT_CONFIG", "/config/limits.yml"))
 	action := conf.str("actions", "on_run_verdict", "notify")
@@ -114,11 +114,12 @@ func judgeRunEnd(run, name, verdict, summary string) {
 	}
 	judge("run", run, name, "verdict."+strings.ToLower(verdict), 0, 0,
 		action, act(action, conf, ctx))
+	return nil
 }
 
-func judgeEmptyRun(run, verdict, summary string) {
+func judgeEmptyRun(run, verdict, summary string) error {
 	if run == "" {
-		return
+		return skipped("no run to judge")
 	}
 	conf := loadConfig(env("AMMIT_CONFIG", "/config/limits.yml"))
 	floor, ok := conf.num("limits", "turns_per_run_min")
@@ -126,7 +127,7 @@ func judgeEmptyRun(run, verdict, summary string) {
 		floor = 1
 	}
 	if floor <= 0 {
-		return
+		return skipped("the empty-run floor is off")
 	}
 	var turns float64
 	var started, finished sql.NullFloat64
@@ -135,7 +136,7 @@ func judgeEmptyRun(run, verdict, summary string) {
 		run).Scan(&turns, &started, &finished))
 	mu.Unlock()
 	if turns >= floor {
-		return
+		return skipped("the run did enough turns")
 	}
 	action := conf.str("actions", "on_turns_min", "warn")
 	ctx := map[string]string{"run": run, "verdict": verdict, "summary": summary}
@@ -150,6 +151,7 @@ func judgeEmptyRun(run, verdict, summary string) {
 		floor, turns, action, act(action, conf, ctx))
 	log.Printf("ammit: run %s finished after %.0fs having taken %.0f turns: %s",
 		run, lived, turns, summary)
+	return nil
 }
 
 func stops(action string) bool {
@@ -221,7 +223,7 @@ func act(name string, conf Config, ctx map[string]string) string {
 	}
 	output, err := exec.Command("sh", "-c", tmpl).CombinedOutput()
 	if err != nil {
-		stopNotSent(stop, err.Error())
+		noteSkip("stopNotSent", stopNotSent(stop, err.Error()))
 	}
 	reply := strings.TrimSpace(string(output))
 	if len(reply) > 200 {
@@ -589,7 +591,7 @@ func weigh(conf Config) {
 			}
 		}
 
-		judgeRepairLaps(openRun.run, conf, ctx)
+		noteSkip("judgeRepairLaps", judgeRepairLaps(openRun.run, conf, ctx))
 
 		for session, age := range openSpans(openRun.run, "session_start", "session_end", "session") {
 			agent := session

@@ -80,6 +80,7 @@ func serveProduct(mux *http.ServeMux, path string) {
 	mux.HandleFunc("GET /product.yml", func(w http.ResponseWriter, r *http.Request) {
 		posted, ok := read(w, r)
 		if !ok {
+			// why: read already answered the client
 			return
 		}
 		w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
@@ -90,6 +91,7 @@ func serveProduct(mux *http.ServeMux, path string) {
 	mux.HandleFunc("GET /product", func(w http.ResponseWriter, r *http.Request) {
 		posted, ok := read(w, r)
 		if !ok {
+			// why: read already answered the client
 			return
 		}
 		product, broken := productBroken(posted)

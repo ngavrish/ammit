@@ -93,10 +93,10 @@ func lapsJudged(run, rule, subject string) bool {
 	return n > 0
 }
 
-func judgeRepairLaps(run string, conf Config, ctx map[string]string) {
+func judgeRepairLaps(run string, conf Config, ctx map[string]string) error {
 	caps := lapCaps(conf)
 	if len(caps) == 0 {
-		return
+		return skipped("no repair has a lap cap")
 	}
 	action := conf.str("actions", "on_repair_laps", "stop_branch")
 
@@ -119,4 +119,5 @@ func judgeRepairLaps(run string, conf Config, ctx map[string]string) {
 
 		log.Printf("ammit: notify: %s", act("notify", conf, say))
 	}
+	return nil
 }

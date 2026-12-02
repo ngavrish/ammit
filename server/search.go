@@ -93,12 +93,13 @@ func searchable(e event) string {
 	return strings.TrimSpace(strings.Join(pieces, " "))
 }
 
-func indexEvent(id int64, at float64, e event) {
+func indexEvent(id int64, at float64, e event) error {
 	indexed := searchable(e)
 	if indexed == "" {
-		return
+		return skipped("the event has no searchable text")
 	}
 	indexRow("event", id, e.s("run"), e.s("kind"), at, e.s("phase"), e.s("session"), indexed)
+	return nil
 }
 
 func insertSearchText(source string, ref int64, run, kind string, at float64,

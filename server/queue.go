@@ -25,10 +25,10 @@ func sweepQueue(conf Config) {
 	}
 }
 
-func sweepAbandoned(conf Config) {
+func sweepAbandoned(conf Config) error {
 	limit, ok := conf.num("timeouts", "run")
 	if !ok || limit <= 0 {
-		return
+		return skipped("timeouts.run is unset or not positive: no run is abandoned by age")
 	}
 	mu.Lock()
 	lastHeard, err := db.Query(`SELECT r.run, coalesce(max(e.at), r.started)
@@ -63,15 +63,16 @@ func sweepAbandoned(conf Config) {
 				"than timeouts.run — closed as abandoned, not as finished",
 			silent/60))
 	}
+	return nil
 }
 
 var queueStart = act
 
 func pumpQueue(conf Config) {
-	pumpQueueSkipping(conf, map[string]bool{})
+	noteSkip("pumpQueueSkipping", pumpQueueSkipping(conf, map[string]bool{}))
 }
 
-func pumpQueueSkipping(conf Config, held map[string]bool) {
+func pumpQueueSkipping(conf Config, held map[string]bool) error {
 	stands := loadStands()
 	mu.Lock()
 	since := float64(time.Now().Add(-24*time.Hour).UnixNano()) / 1e9
@@ -160,7 +161,7 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 	var name, payload, stand string
 	for _, queued := range waiting {
 		if why := unfixed[queued.id]; why != "" {
-			sayHeldForFix(queued.id, queued.name, why)
+			noteSkip("sayHeldForFix", sayHeldForFix(queued.id, queued.name, why))
 			continue
 		}
 		if liveTickets[queued.name] {
@@ -178,7 +179,7 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 		}
 	}
 	if stand == "" {
-		return
+		return skipped("the row has no stand to release")
 	}
 
 	if strings.Contains(payload, `"rerun":"resume"`) {
@@ -190,7 +191,7 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 			logExec(db.Exec(`UPDATE queue SET state='done', finished=? WHERE id=?`, nowWall(), id))
 			mu.Unlock()
 			log.Printf("ammit: queue row %d (%s) withdrawn: the ticket ended PASS/FAIL after it was queued", id, name)
-			return
+			return nil
 		}
 		mu.Unlock()
 	}
@@ -217,8 +218,8 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 		mu.Unlock()
 		log.Printf("ammit: queue row %d (%s) held off on %s, waits again: %s", id, name, stand, outcome)
 		held[stand] = true
-		pumpQueueSkipping(conf, held)
-		return
+		noteSkip("pumpQueueSkipping", pumpQueueSkipping(conf, held))
+		return nil
 	}
 	if !strings.Contains(outcome, `"run_id"`) {
 		mu.Lock()
@@ -231,6 +232,7 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 		mu.Unlock()
 		log.Printf("ammit: queue row %d (%s) refused on %s, closed: %s", id, name, stand, outcome)
 	}
+	return nil
 }
 
 func standOfPayload(stands []Stand, payload string) string {
@@ -280,6 +282,7 @@ func placed(payload string, stand Stand) string {
 func releaseEndedStandLeases() {
 	leaseRows, err := db.Query(`SELECT name, holder FROM leases WHERE name ILIKE 'stand-%'`)
 	if err != nil {
+		log.Printf("ammit: stand leases could not be listed: %v", err)
 		return
 	}
 	type lease struct{ name, holder string }
@@ -328,10 +331,11 @@ func fixNotOnStand(ticket string) string {
 
 var heldForFixSaid = map[int64]bool{}
 
-func sayHeldForFix(id int64, name, why string) {
+func sayHeldForFix(id int64, name, why string) error {
 	if heldForFixSaid[id] {
-		return
+		return skipped("this row's wait was already said")
 	}
 	heldForFixSaid[id] = true
 	log.Printf("ammit: queue row %d (%s) waits: %s", id, name, why)
+	return nil
 }

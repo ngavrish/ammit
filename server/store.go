@@ -52,7 +52,7 @@ func store(e event) {
 		return
 	}
 	lift(id, eventAt, e)
-	indexEvent(id, eventAt, e)
+	noteSkip("indexEvent", indexEvent(id, eventAt, e))
 
 	if run := e.s("run"); run != "" && e.s("kind") != "run_start" {
 		logExec(db.Exec(`INSERT INTO runs (run, name, started) VALUES (?,?,?)
@@ -107,9 +107,13 @@ func store(e event) {
 		logExec(db.Exec(`UPDATE queue SET state='done', finished=? WHERE run=?`, eventAt, e.s("run")))
 		closeStopsOf(e.s("run"), eventAt)
 
-		go judgeEmptyRun(e.s("run"), e.s("verdict"), e.s("summary"))
+		go func(run, verdict, summary string) {
+			noteSkip("judgeEmptyRun", judgeEmptyRun(run, verdict, summary))
+		}(e.s("run"), e.s("verdict"), e.s("summary"))
 
-		go judgeRunEnd(e.s("run"), e.s("name"), e.s("verdict"), e.s("summary"))
+		go func(run, name, verdict, summary string) {
+			noteSkip("judgeRunEnd", judgeRunEnd(run, name, verdict, summary))
+		}(e.s("run"), e.s("name"), e.s("verdict"), e.s("summary"))
 	case "gate":
 
 		var round int

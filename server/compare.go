@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -258,6 +259,7 @@ func gather(run, by string) (map[string]*cmpRow, *cmpRow) {
 func scan(query string, args []any, fn func(get func(...any) bool)) {
 	queried, err := db.Query(query, args...)
 	if err != nil {
+		log.Printf("ammit: scan query failed: %v", err)
 		return
 	}
 	defer func() { _ = queried.Close() }()
