@@ -2298,9 +2298,9 @@ func networkRefused(d *dropFact) bool {
 	mu.Lock()
 	settleScan(db.QueryRow(`SELECT coalesce(summary,'') FROM runs WHERE run=?`, d.run).Scan(&summary))
 	mu.Unlock()
-	text := strings.Join(d.evidence, "\n") + "\n" + summary
+	haystack := strings.Join(d.evidence, "\n") + "\n" + summary
 	for _, refusal := range refusals {
-		if strings.Contains(text, refusal) {
+		if strings.Contains(haystack, refusal) {
 			return true
 		}
 		var count int
