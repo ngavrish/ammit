@@ -2298,8 +2298,8 @@ func outageHostsDown(summary string) bool {
 	if !strings.Contains(summary, "NetworkOutage") {
 		return false
 	}
-	_, hostsPart, found := strings.Cut(summary, "resolving")
-	if !found {
+	_, hostsPart, hasResolving := strings.Cut(summary, "resolving")
+	if !hasResolving {
 		return false
 	}
 	hostsPart, _, _ = strings.Cut(hostsPart, "(")
