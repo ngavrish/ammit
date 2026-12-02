@@ -2292,18 +2292,20 @@ func poolBack(run string) float64 {
 	return back
 }
 
-var outageHostPattern = regexp.MustCompile(`[a-z0-9][a-z0-9.-]*\.[a-z]{2,}`)
+func outageHostsOf(run string) []string {
+	var hosts string
+	mu.Lock()
+	settleScan(db.QueryRow(`SELECT coalesce(payload->>'outage_hosts', '') FROM events
+	             WHERE run = ? AND kind = 'run_end' ORDER BY id DESC LIMIT 1`, run).Scan(&hosts))
+	mu.Unlock()
+	if hosts == "" {
+		return nil
+	}
+	return strings.Split(hosts, ",")
+}
 
-func outageHostsDown(summary string) bool {
-	if !strings.Contains(summary, "NetworkOutage") {
-		return false
-	}
-	_, hostsPart, hasResolving := strings.Cut(summary, "resolving")
-	if !hasResolving {
-		return false
-	}
-	hostsPart, _, _ = strings.Cut(hostsPart, "(")
-	for _, host := range outageHostPattern.FindAllString(hostsPart, -1) {
+func outageHostsDown(run string) bool {
+	for _, host := range outageHostsOf(run) {
 		if _, reachable := netProbe(host + ":443"); !reachable {
 			return true
 		}
@@ -2312,7 +2314,10 @@ func outageHostsDown(summary string) bool {
 }
 
 func networkRefused(d *dropFact) bool {
-	refusals := []string{"ingress network policy", "NetworkOutage"}
+	refusals := []string{"ingress network policy"}
+	if len(outageHostsOf(d.run)) > 0 {
+		return true
+	}
 	var summary string
 	mu.Lock()
 	settleScan(db.QueryRow(`SELECT coalesce(summary,'') FROM runs WHERE run=?`, d.run).Scan(&summary))

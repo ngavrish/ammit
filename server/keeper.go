@@ -71,7 +71,7 @@ func keepOne(ticket string, conf Config) {
 	if poolBack(run) > wdNow() {
 		return
 	}
-	if outageHostsDown(summary) {
+	if outageHostsDown(run) {
 		return
 	}
 	switch {

@@ -10,7 +10,7 @@ var envelope = []string{"kind", "at", "run", "phase", "session", "agent", "branc
 var perKind = map[string][]string{
 	"run_start": {"name", "tags"},
 
-	"run_end":       {"verdict", "summary", "seconds", "usd", "steps", "pool_back"},
+	"run_end":       {"verdict", "summary", "seconds", "usd", "steps", "pool_back", "outage_hosts"},
 	"flow":          {"mode", "phases"},
 	"phase_start":   {},
 	"phase_end":     {"seconds", "failed", "ok", "error", "text"},
