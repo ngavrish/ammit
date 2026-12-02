@@ -21,8 +21,8 @@ func main() {
 		for _, group := range file.Comments {
 			for _, comment := range group.List {
 				if strings.HasPrefix(strings.TrimSpace(strings.TrimPrefix(comment.Text, "//")), "why:") {
-					line := fileSet.Position(comment.Pos()).Line
-					reasoned[line], reasoned[line+1] = true, true
+					lineNumber := fileSet.Position(comment.Pos()).Line
+					reasoned[lineNumber], reasoned[lineNumber+1] = true, true
 				}
 			}
 		}
@@ -43,9 +43,9 @@ func main() {
 			if !isReturn || len(skip.Results) != 0 {
 				return true
 			}
-			line := fileSet.Position(skip.Pos()).Line
-			if !reasoned[line] {
-				fmt.Printf("%s:%d\n", path, line)
+			lineNumber := fileSet.Position(skip.Pos()).Line
+			if !reasoned[lineNumber] {
+				fmt.Printf("%s:%d\n", path, lineNumber)
 			}
 			return true
 		})

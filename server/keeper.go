@@ -254,8 +254,7 @@ func alertRefusedOnce(ticket, run string, conf Config) {
 }
 
 func saySkipOnce(ticket, run, reason string) {
-	if _, alreadySaid := actionSaid.LoadOrStore("keeper-skips|"+run+"|"+reason, true); alreadySaid {
-		return
+	if _, alreadySaid := actionSaid.LoadOrStore("keeper-skips|"+run+"|"+reason, true); !alreadySaid {
+		log.Printf("ammit: keeper leaves %s alone after %s: %s", ticket, shortRun(run), reason)
 	}
-	log.Printf("ammit: keeper leaves %s alone after %s: %s", ticket, shortRun(run), reason)
 }

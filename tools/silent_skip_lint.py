@@ -1,6 +1,6 @@
-#!/usr/bin/env python3
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -14,10 +14,12 @@ def main() -> int:
     if not paths:
         print("SILENT SKIP GREEN: no Go file changed")
         return 0
-    found = subprocess.run(["go", "run", "tools/silentskip/main.go", *paths],
-                           capture_output=True, text=True, check=True).stdout.split()
+    with tempfile.TemporaryDirectory() as scratch:
+        binary = str(Path(scratch) / "silentskip")
+        subprocess.run(["go", "build", "-o", binary, "."], cwd=Path(__file__).parent / "silentskip", check=True)
+        reported = subprocess.run([binary, *paths], capture_output=True, text=True, check=True).stdout.split()
     refused = []
-    for where in found:
+    for where in reported:
         path, line_text = where.rsplit(":", 1)
         added, _ = comment_lint.hunks(merge_base, path)
         if int(line_text) in added:
