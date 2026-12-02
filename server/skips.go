@@ -8,12 +8,9 @@ import (
 var skipsNoted sync.Map
 
 func noteSkip(who, reason string) {
-	if reason == "" {
-		return
+	lastReason, spoken := skipsNoted.Load(who)
+	if reason != "" && !(spoken && lastReason == reason) {
+		skipsNoted.Store(who, reason)
+		log.Printf("ammit: %s skipped: %s", who, reason)
 	}
-	if last, seen := skipsNoted.Load(who); seen && last == reason {
-		return
-	}
-	skipsNoted.Store(who, reason)
-	log.Printf("ammit: %s skipped: %s", who, reason)
 }
