@@ -340,6 +340,14 @@ func weigh(conf Config) {
 
 			if quiet := heardFrom(openRun.run); quiet > gone {
 
+				if hostRun(openRun.run) {
+					judge("run", openRun.run, openRun.name, "timeouts.worker_gone", gone, quiet,
+						"close", "a host run: the pulse beats but no work event came; the row is closed")
+					finish(openRun.run, "BLOCKED", fmt.Sprintf(
+						"ammit: the host runner beats but did no work for %.0fs - "+
+							"the run is hung; restart the host stand and resume", quiet))
+					continue
+				}
 				if workerUp(conf) {
 					continue
 				}
