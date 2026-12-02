@@ -90,6 +90,9 @@ func keepOne(ticket string, conf Config) error {
 	if _, byHand := stoppedByHand(facts); byHand {
 		return skipped("a person stopped it")
 	}
+	if _, halted := wdMeta("halted:" + run); halted {
+		return skipped("the watchdog halted its chain on no new evidence; it is left for a person")
+	}
 
 	mu.Lock()
 	holder := openActionOf(db, ticket, false)
