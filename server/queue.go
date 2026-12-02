@@ -28,6 +28,7 @@ func sweepQueue(conf Config) {
 func sweepAbandoned(conf Config) {
 	limit, ok := conf.num("timeouts", "run")
 	if !ok || limit <= 0 {
+		// why: timeouts.run is unset or not positive: no run is abandoned by age
 		return
 	}
 	mu.Lock()
@@ -178,6 +179,7 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 		}
 	}
 	if stand == "" {
+		// why: the row has no stand to release
 		return
 	}
 
@@ -280,6 +282,7 @@ func placed(payload string, stand Stand) string {
 func releaseEndedStandLeases() {
 	leaseRows, err := db.Query(`SELECT name, holder FROM leases WHERE name ILIKE 'stand-%'`)
 	if err != nil {
+		log.Printf("ammit: stand leases could not be listed: %v", err)
 		return
 	}
 	type lease struct{ name, holder string }
@@ -330,6 +333,7 @@ var heldForFixSaid = map[int64]bool{}
 
 func sayHeldForFix(id int64, name, why string) {
 	if heldForFixSaid[id] {
+		// why: this row's wait was already said
 		return
 	}
 	heldForFixSaid[id] = true

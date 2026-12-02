@@ -12,6 +12,7 @@ import (
 func keepTick(conf Config) {
 	tickets := conf.str("watchdog", "keep", "")
 	if strings.TrimSpace(tickets) == "" || handsOff(conf) {
+		// why: watchdog.keep lists no ticket, or the watchdog is off
 		return
 	}
 	every, ok := conf.num("watchdog", "keep_every")
@@ -19,6 +20,7 @@ func keepTick(conf Config) {
 		every = 900
 	}
 	if last, known := wdMeta("keep_at"); known && wdNow()-last < every {
+		// why: the keeper ran less than keep_every ago
 		return
 	}
 	wdPutMeta("keep_at", wdNow())
@@ -66,6 +68,7 @@ func keepOne(ticket string, conf Config) {
 		ticket).Scan(&run, &verdict, &summary))
 	mu.Unlock()
 	if busy > 0 || run == "" {
+		// why: the ticket is running or queued, or has no ended run
 		return
 	}
 
@@ -105,6 +108,7 @@ func keepOne(ticket string, conf Config) {
 	}
 	phase := resumeFrom(facts)
 	if handToFixer(ticket, facts, phase, conf) {
+		// why: the watchdog fix takes the ticket over; it says so itself
 		return
 	}
 	payloadMap := map[string]any{"key": ticket, "rerun": "resume", "source_run": run}
@@ -231,6 +235,7 @@ func refusedResumes(ticket, run string) int {
 func alertRefusedOnce(ticket, run string, conf Config) {
 	refusedKey := "refused:" + run
 	if _, alerted := wdMeta(refusedKey); alerted {
+		// why: this run's refusal was already alerted
 		return
 	}
 	wdSetMeta(refusedKey, wdNow())

@@ -118,10 +118,12 @@ func keepSamples(conf Config) {
 		every = 60
 	}
 	if every <= 0 {
+		// why: sample.every is not positive: sampling is off
 		return
 	}
 	now := float64(time.Now().UnixNano()) / 1e9
 	if now-lastSample < every {
+		// why: sampled less than sample.every ago
 		return
 	}
 	lastSample = now

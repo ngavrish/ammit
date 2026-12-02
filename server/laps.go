@@ -96,6 +96,7 @@ func lapsJudged(run, rule, subject string) bool {
 func judgeRepairLaps(run string, conf Config, ctx map[string]string) {
 	caps := lapCaps(conf)
 	if len(caps) == 0 {
+		// why: no repair has a lap cap
 		return
 	}
 	action := conf.str("actions", "on_repair_laps", "stop_branch")

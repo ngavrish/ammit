@@ -99,10 +99,12 @@ func endsRun(conf Config, action string) bool {
 
 func judgeRunEnd(run, name, verdict, summary string) {
 	if run == "" || verdict == "" {
+		// why: no run or no verdict to judge
 		return
 	}
 	switch strings.ToUpper(verdict) {
 	case "GREEN", "OK", "PASS", "PASSED":
+		// why: a green verdict has nothing to judge
 		return
 	}
 	conf := loadConfig(env("AMMIT_CONFIG", "/config/limits.yml"))
@@ -118,6 +120,7 @@ func judgeRunEnd(run, name, verdict, summary string) {
 
 func judgeEmptyRun(run, verdict, summary string) {
 	if run == "" {
+		// why: no run to judge
 		return
 	}
 	conf := loadConfig(env("AMMIT_CONFIG", "/config/limits.yml"))
@@ -126,6 +129,7 @@ func judgeEmptyRun(run, verdict, summary string) {
 		floor = 1
 	}
 	if floor <= 0 {
+		// why: the empty-run floor is off
 		return
 	}
 	var turns float64
@@ -135,6 +139,7 @@ func judgeEmptyRun(run, verdict, summary string) {
 		run).Scan(&turns, &started, &finished))
 	mu.Unlock()
 	if turns >= floor {
+		// why: the run did enough turns
 		return
 	}
 	action := conf.str("actions", "on_turns_min", "warn")

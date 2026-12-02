@@ -10,9 +10,11 @@ var cooledFor = -1.0
 func cooldown(conf Config) {
 	idle, ok := conf.num("timeouts", "idle")
 	if !ok || idle <= 0 {
+		// why: timeouts.idle is unset or not positive: no cooldown
 		return
 	}
 	if len(openRuns()) > 0 {
+		// why: a run is open: the stand is not idle
 		return
 	}
 	var pending int
@@ -25,6 +27,7 @@ func cooldown(conf Config) {
 		Scan(&lastQueued))
 	mu.Unlock()
 	if pending > 0 {
+		// why: a run is queued: the stand is not idle
 		return
 	}
 	last := lastRun
@@ -36,10 +39,12 @@ func cooldown(conf Config) {
 		since = awake
 	}
 	if since <= idle || cooledFor == last {
+		// why: not idle long enough, or this idle stretch was already cooled
 		return
 	}
 	lastKey := fmt.Sprintf("%.0f", last)
 	if recently("timeouts.idle", lastKey, idle) {
+		// why: this idle stretch was cooled recently
 		return
 	}
 	action := conf.str("actions", "on_idle", "cooldown")

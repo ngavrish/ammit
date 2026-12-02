@@ -845,6 +845,7 @@ func dropOfRun(run string) (*dropFact, bool) {
 func watchdogTick(conf Config) {
 	limit, ok := watchdogCap(conf)
 	if !ok {
+		// why: watchdog.limit is unset: the watchdog is off
 		return
 	}
 
@@ -871,6 +872,7 @@ func watchdogTick(conf Config) {
 		answerDrop(drop, conf, limit)
 	}
 	if handsOff(conf) {
+		// why: hands are off: the watchdog only records
 		return
 	}
 	for _, cycle := range wdCycles(`state IN ('` + strings.Join(wdMoving, "','") + `')`) {
@@ -951,6 +953,7 @@ func watchWaiting(conf Config, limit float64) {
 func answerDrop(d *dropFact, conf Config, limit float64) {
 	root, parent := rootOf(d.run)
 	if !recordDrop(d, root) {
+		// why: this drop was recorded before and is answered already
 		return
 	}
 
@@ -995,6 +998,7 @@ func answerDrop(d *dropFact, conf Config, limit float64) {
 			why := d.cause + " at " + orDash(d.phase) + ": the run stopped for the stand's moment " +
 				"(no heartbeat, the process gone, or the runner's stream broken), which no code change answers"
 			if resumeWithoutFix(d, root, limit, why) {
+				// why: the run was resumed without a fix; the resume carries the cycle
 				return
 			}
 		}
@@ -1213,6 +1217,7 @@ func resumeWithoutFix(d *dropFact, root string, limit float64, why string) bool 
 
 func haltChain(last wdCycle, d *dropFact, conf Config, limit float64) {
 	if _, halted := wdMeta("halted:" + d.run); halted {
+		// why: this run's chain was halted and alerted already
 		return
 	}
 	wdSetMeta("halted:"+d.run, wdNow())
@@ -1591,6 +1596,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 	}
 	drop, ok := dropOfRun(c.run)
 	if !ok {
+		// why: the cycle's run left no drop to answer
 		return
 	}
 
@@ -1810,16 +1816,19 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 				return
 			}
 			if !over(c, conf, "watchdog_deploy", c.mergedAt.Float64) {
+				// why: the deploy has not timed out yet
 				return
 			}
 
 			waited := fmt.Sprintf("deploy_wait:%d", c.id)
 			if _, waitNoted := wdMeta(waited); waitNoted {
+				// why: the deploy wait was noted already
 				return
 			}
 			prs, err := prsOn(c.branch, conf)
 			if err == nil && liveOnly(prs, conf) {
 				if own == nil {
+					// why: no action holds the cycle: nothing to resume under
 					return
 				}
 
@@ -1844,6 +1853,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 				}
 				queueID := queueResume(own, c, drop)
 				if queueID == 0 {
+					// why: queueResume found the ticket held and said so
 					return
 				}
 				wdMove(c.id, wdResumed, "resume_queue=?", queueID)
@@ -1882,6 +1892,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 		}
 
 		if own == nil {
+			// why: no action holds the cycle: nothing to resume under
 			return
 		}
 		mu.Lock()
@@ -1896,6 +1907,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 		}
 		queueID := queueResume(own, c, drop)
 		if queueID == 0 {
+			// why: queueResume found the ticket held and said so
 			return
 		}
 		wdMove(c.id, wdResumed, "deployed_at=?, resume_queue=?", deployedAt, queueID)
@@ -1926,6 +1938,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 			wdUpdate(c.id, "resumed_run=?", run)
 		}
 		if !finished {
+			// why: the resumed run is still running
 			return
 		}
 		if wdGreen[strings.ToUpper(verdict)] {
@@ -1938,6 +1951,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) {
 
 			facts, err := readRunFacts(run)
 			if err != nil {
+				log.Printf("ammit: watchdog cycle %d cannot read resumed run %s: %v", c.id, shortRun(run), err)
 				return
 			}
 			if again, why := classifyDrop(facts, conf); again == nil {
@@ -2163,6 +2177,7 @@ func runOutcome(run string) (string, bool, string) {
 
 func withdraw(row sql.NullInt64) {
 	if !row.Valid {
+		// why: the row is NULL: nothing to withdraw
 		return
 	}
 	mu.Lock()

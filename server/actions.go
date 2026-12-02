@@ -106,9 +106,11 @@ var actionSaid sync.Map
 
 func sayHeldOnce(asker, ticket string, holder *ticketAction) {
 	if holder == nil {
+		// why: no holder, nothing to say
 		return
 	}
 	if _, alreadySaid := actionSaid.LoadOrStore(fmt.Sprintf("%s|%s|%d", asker, ticket, holder.id), true); alreadySaid {
+		// why: this holder was already said once
 		return
 	}
 	log.Printf("ammit: %s leaves %s alone: it is held by %s", asker, ticket, holder)
@@ -381,6 +383,7 @@ func openStop(run, name, owner string) int64 {
 
 func stopNotSent(id int64, said string) {
 	if id == 0 {
+		// why: no action was opened, nothing to stop
 		return
 	}
 	mu.Lock()
@@ -481,6 +484,7 @@ func sweepActions(conf Config) {
 		limit = 300
 	}
 	if limit <= 0 {
+		// why: a zero limit means the sweep is off
 		return
 	}
 

@@ -33,6 +33,7 @@ func progressLoop(confPath, logPath string) {
 
 func appendProgress(path, text string) {
 	if path == "" {
+		// why: no progress file is configured
 		return
 	}
 	logFile, err := os.OpenFile(filepath.Clean(path), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)

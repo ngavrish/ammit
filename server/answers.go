@@ -81,6 +81,7 @@ func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent,
 	agentID := agentKey{run, branch, agent}
 	if kind == "turn" {
 		if model == "" || model <= streamModels[agentID] {
+			// why: a turn with no model, or one not newer than the last, adds nothing
 			return
 		}
 		streamModels[agentID] = model
@@ -110,6 +111,7 @@ func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent,
 		return
 	}
 	if kind != "request_end" {
+		// why: only request_end closes a request
 		return
 	}
 	streamID := streamKey{run, branch, agent, phase}
@@ -127,6 +129,7 @@ func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent,
 	}
 	if idle, ok := answerIdle[msg]; ok {
 		if idle == "" || seconds == 0 {
+			// why: no idle time to add
 			return
 		}
 		b.exec(`INSERT INTO model_idle (event_id, at, day, run, branch, agent, phase, model, kind, seconds)
@@ -142,6 +145,7 @@ func (b *answerBatch) add(id int64, at float64, kind, run, branch, phase, agent,
 		stream.retry += seconds
 	}
 	if msg != "AssistantMessage" {
+		// why: only AssistantMessage closes a stream
 		return
 	}
 	b.exec(`INSERT INTO model_answers (event_id, at, day, run, branch, agent, phase, model, seconds, retry_s)
@@ -185,10 +189,12 @@ func (b *answerBatch) flush() {
 
 func liftAnswer(id int64, at float64, e event) {
 	if !answersLive {
+		// why: the answers index is off
 		return
 	}
 	kind := e.s("kind")
 	if kind != "turn" && kind != "request_end" {
+		// why: only turn and request_end events become answers
 		return
 	}
 	batch := newAnswerBatch(db)

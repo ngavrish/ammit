@@ -1294,11 +1294,13 @@ func main() {
 func archive(conf Config) {
 	days, ok := conf.num("retention", "days")
 	if !ok {
+		// why: retention.days is unset: nothing is archived
 		return
 	}
 	cutoff := float64(time.Now().Add(-time.Duration(days*24)*time.Hour).UnixNano()) / 1e9
 
 	if len(openRuns()) > 0 {
+		// why: a run is open: archive when idle
 		return
 	}
 
@@ -1307,7 +1309,12 @@ func archive(conf Config) {
 
 	var due int
 	if err := db.QueryRow(`SELECT count(*) FROM runs WHERE finished IS NOT NULL
-	                       AND finished < ?`, cutoff).Scan(&due); err != nil || due == 0 {
+	                       AND finished < ?`, cutoff).Scan(&due); err != nil {
+		log.Printf("ammit: archive could not count the runs due: %v", err)
+		return
+	}
+	if due == 0 {
+		// why: no ended run is older than the cutoff
 		return
 	}
 

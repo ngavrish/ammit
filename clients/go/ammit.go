@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"sync"
@@ -29,6 +30,7 @@ func Endpoint(url string) { endpoint = url }
 
 func Send(kind string, fields map[string]any) {
 	if !enabled {
+		// why: the client is switched off
 		return
 	}
 	payload := map[string]any{"kind": kind, "at": float64(time.Now().UnixNano()) / 1e9}
@@ -37,6 +39,7 @@ func Send(kind string, fields map[string]any) {
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
+		log.Printf("ammit client: cannot encode %s: %v", kind, err)
 		return
 	}
 	go func() {
@@ -57,6 +60,7 @@ func encode(kind string, fields map[string]any) []byte {
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
+		log.Printf("ammit client: cannot encode %s: %v", kind, err)
 		return nil
 	}
 	return encoded
@@ -64,10 +68,12 @@ func encode(kind string, fields map[string]any) []byte {
 
 func SendAndWait(kind string, fields map[string]any) {
 	if !enabled {
+		// why: the client is switched off
 		return
 	}
 	encoded := encode(kind, fields)
 	if encoded == nil {
+		// why: encode returned nothing to send
 		return
 	}
 	client := &http.Client{Timeout: 3 * time.Second}

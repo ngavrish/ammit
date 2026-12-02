@@ -96,6 +96,7 @@ func searchable(e event) string {
 func indexEvent(id int64, at float64, e event) {
 	indexed := searchable(e)
 	if indexed == "" {
+		// why: the event has no searchable text
 		return
 	}
 	indexRow("event", id, e.s("run"), e.s("kind"), at, e.s("phase"), e.s("session"), indexed)

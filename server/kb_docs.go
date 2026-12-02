@@ -171,6 +171,7 @@ func kbNormalize(v []float32) {
 		s += float64(component) * float64(component)
 	}
 	if s == 0 {
+		// why: a zero vector has no direction to normalise
 		return
 	}
 	scale := float32(1 / math.Sqrt(s))
@@ -398,13 +399,19 @@ func kbBackfill(ctx context.Context, mu *sync.Mutex, project, model string) {
 			ids, texts = append(ids, id), append(texts, t)
 		}
 	}, `SELECT id, text FROM kb_chunks WHERE project = ? AND (vec IS NULL OR model IS DISTINCT FROM ?) LIMIT 64`, project, model)
-	if err != nil || len(ids) == 0 {
+	if err != nil {
+		log.Printf("ammit: kb re-embed could not list stale chunks: %v", err)
+		return
+	}
+	if len(ids) == 0 {
+		// why: every chunk already has the current model's vector
 		return
 	}
 	mu.Unlock()
 	vecs, model, err := kbEmbedder(ctx, texts, false)
 	mu.Lock()
 	if err != nil {
+		log.Printf("ammit: kb re-embed failed: %v", err)
 		return
 	}
 	for index, id := range ids {
