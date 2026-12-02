@@ -71,7 +71,8 @@ func keepOne(ticket string, conf Config) {
 	if poolBack(run) > wdNow() {
 		return
 	}
-	if outageHostsDown(run) {
+	if hosts := outageHostsDown(run); len(hosts) > 0 {
+		sayKeeperWaitsOnce(ticket, run, "its hosts still do not answer: "+strings.Join(hosts, ", "))
 		return
 	}
 	switch {
@@ -244,4 +245,11 @@ func alertRefusedOnce(ticket, run string, conf Config) {
 	judge("run", run, ticket, "keeper.refused", 3, 3, "notify", act("notify", conf, ctx))
 	store(event{"kind": "keeper", "run": run, "text": note})
 	log.Printf("ammit: %s", note)
+}
+
+func sayKeeperWaitsOnce(ticket, run, reason string) {
+	if _, alreadySaid := actionSaid.LoadOrStore("keeper-waits|"+run+"|"+reason, true); alreadySaid {
+		return
+	}
+	log.Printf("ammit: keeper does not resume %s after %s: %s", ticket, shortRun(run), reason)
 }

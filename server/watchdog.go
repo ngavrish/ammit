@@ -2304,13 +2304,14 @@ func outageHostsOf(run string) []string {
 	return strings.Split(hosts, ",")
 }
 
-func outageHostsDown(run string) bool {
+func outageHostsDown(run string) []string {
+	var down []string
 	for _, host := range outageHostsOf(run) {
 		if _, reachable := netProbe(host + ":443"); !reachable {
-			return true
+			down = append(down, host)
 		}
 	}
-	return false
+	return down
 }
 
 func networkRefused(d *dropFact) bool {
