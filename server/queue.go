@@ -225,9 +225,9 @@ func pumpQueueSkipping(conf Config, held map[string]bool) {
 		logExec(db.Exec(`UPDATE queue SET state='done', finished=? WHERE id=? AND coalesce(run,'') = ''`,
 			nowWall(), id))
 
-		logExec(db.Exec(`UPDATE ticket_actions SET state='failed', closed=?,
-		           why='queue row ' || ?::text || ' refused on ' || ?::text || ': ' || left(?::text, 400)
-		         WHERE queue_id=? AND state='open'`, nowWall(), id, stand, outcome, id))
+		refusal := fmt.Sprintf("queue row %d refused on %s: %.400s", id, stand, outcome)
+		logExec(db.Exec(`UPDATE ticket_actions SET state='failed', closed=?, why=?
+		         WHERE queue_id=? AND state='open'`, nowWall(), refusal, id))
 		mu.Unlock()
 		log.Printf("ammit: queue row %d (%s) refused on %s, closed: %s", id, name, stand, outcome)
 	}
