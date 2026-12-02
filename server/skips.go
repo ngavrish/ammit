@@ -13,9 +13,7 @@ func (reason skipped) Error() string { return string(reason) }
 
 func noteSkip(who string, outcome error) {
 	if outcome != nil {
-		lastOutcome, spoken := skipsNoted.Load(who)
-		if !spoken || lastOutcome != outcome.Error() {
-			skipsNoted.Store(who, outcome.Error())
+		if _, spoken := skipsNoted.LoadOrStore(who+"|"+outcome.Error(), true); !spoken {
 			log.Printf("ammit: %s skipped: %v", who, outcome)
 		}
 	}
