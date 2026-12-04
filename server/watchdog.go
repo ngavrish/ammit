@@ -994,7 +994,8 @@ func answerDrop(d *dropFact, conf Config, limit float64) error {
 		} else {
 			wdSetMeta("transient:"+d.run, wdNow())
 			why := d.cause + " at " + orDash(d.phase) + ": the run stopped for the stand's moment " +
-				"(no heartbeat, the process gone, or the runner's stream broken), which no code change answers"
+				"(no heartbeat, the process gone, the runner's stream broken, or ammit not answering it), " +
+				"which no code change answers"
 			if resumeWithoutFix(d, root, limit, why) {
 				return skipped("the run was resumed without a fix; the resume carries the cycle")
 			}
@@ -1238,6 +1239,12 @@ func haltChain(last wdCycle, d *dropFact, conf Config, limit float64) error {
 
 const streamBroke = "the event stream to the agent-runner broke before the run"
 
+var ammitUnanswered = []string{
+	"ammit did not answer for the record",
+	"ammit did not store the record",
+	"ammit did not move the record",
+}
+
 var transientCauses = map[string]bool{"stillborn": true, "crash": true, "abandoned": true}
 
 func transientDrop(d *dropFact) bool {
@@ -1248,7 +1255,16 @@ func transientDrop(d *dropFact) bool {
 	mu.Lock()
 	settleScan(db.QueryRow(`SELECT coalesce(summary,'') FROM runs WHERE run=?`, d.run).Scan(&summary))
 	mu.Unlock()
-	return strings.HasPrefix(strings.TrimSpace(summary), streamBroke)
+	summary = strings.TrimSpace(summary)
+	if strings.HasPrefix(summary, streamBroke) {
+		return true
+	}
+	for _, unanswered := range ammitUnanswered {
+		if strings.HasPrefix(summary, unanswered) {
+			return true
+		}
+	}
+	return false
 }
 
 func sourceOf(run string) string {
