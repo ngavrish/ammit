@@ -992,7 +992,10 @@ func main() {
 		                     WHEN EXISTS (SELECT 1 FROM ticket_actions a WHERE a.kind = 'stop'
 		                                  AND a.run = r.run AND a.state = 'open') THEN 'closing'
 		                     ELSE 'running' END AS state
-		              FROM runs r ORDER BY r.started DESC NULLS LAST LIMIT 50`)
+		              FROM runs r
+		              WHERE (? = '' OR r.name = ?) AND (? = '' OR r.run = ?)
+		              ORDER BY r.started DESC NULLS LAST LIMIT 50`,
+			r.URL.Query().Get("name"), r.URL.Query().Get("name"), r.URL.Query().Get("run"), r.URL.Query().Get("run"))
 	})
 
 	mux.HandleFunc("POST /lease", func(w http.ResponseWriter, r *http.Request) {
