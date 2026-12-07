@@ -182,6 +182,9 @@ func parsePath(spec string) ([]string, error) {
 }
 
 func payloadText(segments []string) string {
+	if statestore.Embedded {
+		return `CAST(json_extract(payload, '$."` + strings.Join(segments, `"."`) + `"') AS TEXT)`
+	}
 	var b strings.Builder
 	b.WriteString("(payload")
 	for index, segment := range segments {
