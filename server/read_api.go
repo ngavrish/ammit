@@ -736,7 +736,7 @@ func getDocumentList(w http.ResponseWriter, r *http.Request) {
 	}
 	names, kinds, prefix := listParam(asked, "name"), listParam(asked, "kind"), asked.Get("kind_prefix")
 	if len(runs) == 0 && len(names) == 0 && len(kinds) == 0 && prefix == "" {
-		writeFailure(w, refuse("run, label or kind is required"))
+		writeFailure(w, refuse("run, name or kind is required"))
 		return
 	}
 	latest, err := flagParam(asked, "latest")

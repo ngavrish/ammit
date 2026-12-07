@@ -632,8 +632,8 @@ func getKBDocs(mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
 			docs = append(docs, listed)
 		}
 	}, `SELECT d.topic, d.kind, d.cite, coalesce(d.learned_by, ''), d.at, d.stale,
-		coalesce(d.stale_why, ''), length(d.text), (SELECT count(*) FROM kb_chunks c WHERE c.listed = d.id),
-		(SELECT count(*) FROM kb_chunks c WHERE c.listed = d.id AND c.vec IS NOT NULL), `+textColumn+`
+		coalesce(d.stale_why, ''), length(d.text), (SELECT count(*) FROM kb_chunks c WHERE c.doc = d.id),
+		(SELECT count(*) FROM kb_chunks c WHERE c.doc = d.id AND c.vec IS NOT NULL), `+textColumn+`
 		FROM kb_docs d WHERE `+where.sql()+` ORDER BY d.kind, d.topic`, where.bound()...)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
