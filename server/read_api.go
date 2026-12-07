@@ -183,7 +183,8 @@ func parsePath(spec string) ([]string, error) {
 
 func payloadText(segments []string) string {
 	if statestore.Embedded {
-		return `CAST(json_extract(payload, '$."` + strings.Join(segments, `"."`) + `"') AS TEXT)`
+		path := `'$."` + strings.Join(segments, `"."`) + `"'`
+		return `(CASE json_type(payload, ` + path + `) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(json_extract(payload, ` + path + `) AS TEXT) END)`
 	}
 	var b strings.Builder
 	b.WriteString("(payload")
@@ -203,7 +204,8 @@ func payloadJSON(segments []string) string {
 		return "payload"
 	}
 	if statestore.Embedded {
-		return `json_quote(json_extract(payload, '$."` + strings.Join(segments, `"."`) + `"'))`
+		path := `'$."` + strings.Join(segments, `"."`) + `"'`
+		return `(CASE json_type(payload, ` + path + `) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_quote(json_extract(payload, ` + path + `)) END)`
 	}
 	var b strings.Builder
 	b.WriteString("(payload")
