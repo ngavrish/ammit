@@ -591,26 +591,50 @@ func staleKBDoc(ctx context.Context, project, topic, why string) int64 {
 }
 
 func getKBDocs(mu *sync.Mutex, w http.ResponseWriter, r *http.Request) {
-	project := strings.TrimSpace(r.URL.Query().Get("project"))
+	asked := r.URL.Query()
+	if err := checkParams(asked, "project", "kind", "topic_prefix", "text"); err != nil {
+		writeFailure(w, err)
+		return
+	}
+	project := strings.TrimSpace(asked.Get("project"))
 	if project == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "need project"})
 		return
 	}
+	withText, err := flagParam(asked, "text")
+	if err != nil {
+		writeFailure(w, err)
+		return
+	}
+	where := &filter{}
+	where.add("d.project = ?", project)
+	where.in("d.kind", listParam(asked, "kind"))
+	if prefix := asked.Get("topic_prefix"); prefix != "" {
+		where.add(`lower(d.topic) LIKE lower(?) ESCAPE '\'`, likePrefix(prefix))
+	}
+	textColumn := "''"
+	if withText {
+		textColumn = "d.text"
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	docs := []map[string]any{}
-	err := kbEach(r.Context(), func(rows *sql.Rows) {
-		var topic, kind, cite, by, why string
+	err = kbEach(r.Context(), func(rows *sql.Rows) {
+		var topic, kind, cite, by, why, text string
 		var at float64
 		var stale, chars, chunks, embedded int
-		if rows.Scan(&topic, &kind, &cite, &by, &at, &stale, &why, &chars, &chunks, &embedded) == nil {
-			docs = append(docs, map[string]any{"topic": topic, "kind": kind, "cite": cite, "learned_by": by, "at": at,
-				"stale": stale != 0, "stale_why": why, "chars": chars, "chunks": chunks, "embedded": embedded})
+		if rows.Scan(&topic, &kind, &cite, &by, &at, &stale, &why, &chars, &chunks, &embedded, &text) == nil {
+			listed := map[string]any{"topic": topic, "kind": kind, "cite": cite, "learned_by": by, "at": at,
+				"stale": stale != 0, "stale_why": why, "chars": chars, "chunks": chunks, "embedded": embedded}
+			if withText {
+				listed["text"] = text
+			}
+			docs = append(docs, listed)
 		}
 	}, `SELECT d.topic, d.kind, d.cite, coalesce(d.learned_by, ''), d.at, d.stale,
-		coalesce(d.stale_why, ''), length(d.text), (SELECT count(*) FROM kb_chunks c WHERE c.doc = d.id),
-		(SELECT count(*) FROM kb_chunks c WHERE c.doc = d.id AND c.vec IS NOT NULL)
-		FROM kb_docs d WHERE d.project = ? ORDER BY d.kind, d.topic`, project)
+		coalesce(d.stale_why, ''), length(d.text), (SELECT count(*) FROM kb_chunks c WHERE c.listed = d.id),
+		(SELECT count(*) FROM kb_chunks c WHERE c.listed = d.id AND c.vec IS NOT NULL), `+textColumn+`
+		FROM kb_docs d WHERE `+where.sql()+` ORDER BY d.kind, d.topic`, where.bound()...)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

@@ -980,23 +980,7 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "db": dbLabel(dsn)})
 	})
 
-	mux.HandleFunc("GET /runs", func(w http.ResponseWriter, r *http.Request) {
-		rows2json(w, `SELECT r.*, `+spentExpr+` AS usd,
-		                (SELECT e.phase FROM events e
-		                  WHERE e.run = r.run AND e.phase IS NOT NULL AND e.phase <> ''
-		                  ORDER BY e.at DESC LIMIT 1) AS phase,
-		                (SELECT `+whereOf("e.payload")+` FROM events e
-		                  WHERE e.run = r.run AND e.kind = 'run_start'
-		                  ORDER BY e.at LIMIT 1) AS "where",
-		                CASE WHEN r.finished IS NOT NULL THEN 'finished'
-		                     WHEN EXISTS (SELECT 1 FROM ticket_actions a WHERE a.kind = 'stop'
-		                                  AND a.run = r.run AND a.state = 'open') THEN 'closing'
-		                     ELSE 'running' END AS state
-		              FROM runs r
-		              WHERE (? = '' OR r.name = ?) AND (? = '' OR r.run = ?)
-		              ORDER BY r.started DESC NULLS LAST LIMIT 50`,
-			r.URL.Query().Get("name"), r.URL.Query().Get("name"), r.URL.Query().Get("run"), r.URL.Query().Get("run"))
-	})
+	mux.HandleFunc("GET /runs", getRuns)
 
 	mux.HandleFunc("POST /lease", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -1078,7 +1062,14 @@ func main() {
 			"held": true, "holder": holder, "since": at, "expires": expires})
 	})
 	mux.HandleFunc("GET /gates", func(w http.ResponseWriter, r *http.Request) {
-		rows2json(w, `SELECT * FROM gates ORDER BY id DESC LIMIT 500`)
+		asked := r.URL.Query()
+		if err := checkParams(asked, "run"); err != nil {
+			writeFailure(w, err)
+			return
+		}
+		where := &filter{}
+		where.in("run", listParam(asked, "run"))
+		rows2json(w, `SELECT * FROM gates WHERE `+where.sql()+` ORDER BY id DESC LIMIT 500`, where.bound()...)
 	})
 
 	mux.HandleFunc("GET /flows", func(w http.ResponseWriter, r *http.Request) {
@@ -1091,15 +1082,29 @@ func main() {
 	})
 
 	mux.HandleFunc("GET /calls", func(w http.ResponseWriter, r *http.Request) {
-		where, whereArgs := "1=1", []any{}
-		if run := r.URL.Query().Get("run"); run != "" {
-			where, whereArgs = where+" AND run=?", append(whereArgs, run)
+		asked := r.URL.Query()
+		if err := checkParams(asked, "run", "repeats", "phase", "contains", "limit"); err != nil {
+			writeFailure(w, err)
+			return
 		}
-		if r.URL.Query().Get("repeats") != "" {
-			where += " AND repeat > 1"
+		limit, err := limitParam(asked, 2000, readLimitMax)
+		if err != nil {
+			writeFailure(w, err)
+			return
 		}
-		rows2json(w, `SELECT * FROM calls WHERE `+where+
-			` ORDER BY id DESC LIMIT 2000`, whereArgs...)
+		where := &filter{}
+		if run := asked.Get("run"); run != "" {
+			where.add("run=?", run)
+		}
+		if asked.Get("repeats") != "" {
+			where.add("repeat > 1")
+		}
+		where.in("phase", listParam(asked, "phase"))
+		if contains := asked.Get("contains"); contains != "" {
+			where.add("strpos(signature, ?) > 0", contains)
+		}
+		rows2json(w, `SELECT * FROM calls WHERE `+where.sql()+
+			` ORDER BY id DESC LIMIT ?`, append(where.bound(), limit)...)
 	})
 
 	mux.HandleFunc("GET /calls/repeated", func(w http.ResponseWriter, r *http.Request) {
@@ -1265,9 +1270,27 @@ func main() {
 	})
 
 	mux.HandleFunc("GET /judgements", func(w http.ResponseWriter, r *http.Request) {
-		rows2json(w, `SELECT * FROM judgements ORDER BY id DESC LIMIT 200`)
+		asked := r.URL.Query()
+		if err := checkParams(asked, "run"); err != nil {
+			writeFailure(w, err)
+			return
+		}
+		where := &filter{}
+		where.in("run", listParam(asked, "run"))
+		rows2json(w, `SELECT * FROM judgements WHERE `+where.sql()+` ORDER BY id DESC LIMIT 200`, where.bound()...)
 	})
 	mux.HandleFunc("GET /queue", func(w http.ResponseWriter, r *http.Request) {
+		asked := r.URL.Query()
+		if err := checkParams(asked, "run"); err != nil {
+			writeFailure(w, err)
+			return
+		}
+		if runs := listParam(asked, "run"); len(runs) > 0 {
+			where := &filter{}
+			where.in("run", runs)
+			rows2json(w, `SELECT * FROM queue WHERE `+where.sql()+` ORDER BY id LIMIT 100`, where.bound()...)
+			return
+		}
 		rows2json(w, `SELECT * FROM queue ORDER BY id DESC LIMIT 100`)
 	})
 	mux.HandleFunc("GET /prices", servePrices)
@@ -1275,6 +1298,7 @@ func main() {
 		writeJSON(w, http.StatusOK, loadConfig(confPath))
 	})
 
+	serveReadAPI(mux)
 	serveCompare(mux)
 	serveSearch(mux)
 
