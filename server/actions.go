@@ -380,16 +380,6 @@ func openStop(run, name, owner string) int64 {
 	return 0
 }
 
-func stopNotSent(id int64, said string) error {
-	if id == 0 {
-		return skipped("no action was opened, nothing to stop")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	closeAction(db, id, "failed", "the stop command failed: "+said)
-	return nil
-}
-
 func closeStopsOf(run string, at float64) {
 	_, _ = db.Exec(`UPDATE ticket_actions SET state='done', closed=?, why='the run ended'
 	                         WHERE kind='stop' AND run=? AND state='open'`, at, run)

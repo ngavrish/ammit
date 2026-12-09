@@ -162,14 +162,31 @@ func stops(action string) bool {
 	return false
 }
 
+func recordStop(conf Config, ctx map[string]string) string {
+	if handsOff(conf) {
+		return "[hands off] stop_run not recorded: actions.enforce is off"
+	}
+	if dryRun {
+		return "[dry run] stop of " + ctx["run"] + " recorded"
+	}
+	owner := ctx[actionOwner]
+	if owner == "" {
+		owner = "ammit"
+	}
+	if openStop(ctx["run"], ctx["name"], owner) == 0 {
+		return "no stop recorded: the run is unknown, already finished, or already being stopped"
+	}
+	return "stop recorded: the run writes its cancel marker at its next heartbeat"
+}
+
 var personCommands = map[string]bool{"approve_report": true}
 
 const byPerson = "\x00by_person"
 
 func act(name string, conf Config, ctx map[string]string) string {
 
-	if name == "stop_run" && conf.str("commands", "stop_run_host", "") != "" && hostRun(ctx["run"]) {
-		name = "stop_run_host"
+	if stops(name) {
+		return recordStop(conf, ctx)
 	}
 	tmpl := conf.str("commands", name, "")
 	if tmpl == "" {
@@ -213,18 +230,7 @@ func act(name string, conf Config, ctx map[string]string) string {
 		return "[dry run] " + tmpl
 	}
 
-	var stop int64
-	if stops(name) || name == "stop_run_host" {
-		owner := ctx[actionOwner]
-		if owner == "" {
-			owner = "ammit"
-		}
-		stop = openStop(ctx["run"], ctx["name"], owner)
-	}
 	output, err := exec.Command("sh", "-c", tmpl).CombinedOutput()
-	if err != nil {
-		noteSkip("stopNotSent", stopNotSent(stop, err.Error()))
-	}
 	reply := strings.TrimSpace(string(output))
 	if len(reply) > 200 {
 
