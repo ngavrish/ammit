@@ -184,7 +184,6 @@ actions:
 
 commands:
   restart_worker: docker restart {worker}
-  stop_run: docker exec {worker} sh -c "touch /runs/{name}/.cancel"
   start_run: curl -sS -X POST {starter} -d {payload}
 
 context:
