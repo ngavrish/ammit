@@ -109,7 +109,7 @@ func judgeRunEnd(run, name, verdict, summary string) error {
 	action := conf.str("actions", "on_run_verdict", "notify")
 	ctx := map[string]string{"run": run, "name": name, "verdict": verdict,
 		"summary": summary}
-	for field, fieldValue := range conf["context"] {
+	for field, fieldValue := range contextOf(conf, run) {
 		ctx[field] = fieldValue
 	}
 	judge("run", run, name, "verdict."+strings.ToLower(verdict), 0, 0,
@@ -140,7 +140,7 @@ func judgeEmptyRun(run, verdict, summary string) error {
 	}
 	action := conf.str("actions", "on_turns_min", "warn")
 	ctx := map[string]string{"run": run, "verdict": verdict, "summary": summary}
-	for field, fieldValue := range conf["context"] {
+	for field, fieldValue := range contextOf(conf, run) {
 		ctx[field] = fieldValue
 	}
 	lived := 0.0
@@ -332,7 +332,7 @@ func weigh(conf Config) {
 					}
 					ctx := map[string]string{"run": openRun.run, "name": openRun.name,
 						"branch": lastBranch(openRun.run)}
-					for field, fieldValue := range conf["context"] {
+					for field, fieldValue := range contextOf(conf, openRun.run) {
 						ctx[field] = fieldValue
 					}
 					judge("run", openRun.run, openRun.name, "timeouts.heartbeat", heartbeat, quiet,
@@ -367,7 +367,7 @@ func weigh(conf Config) {
 			"branch": lastBranch(openRun.run)}
 
 		mode := runMode(openRun.run)
-		for field, fieldValue := range conf["context"] {
+		for field, fieldValue := range contextOf(conf, openRun.run) {
 			ctx[field] = fieldValue
 		}
 

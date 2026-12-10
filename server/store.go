@@ -166,7 +166,7 @@ func stopSuperseded(name string, runs []string) {
 	conf := loadConfig(env("AMMIT_CONFIG", "/config/limits.yml"))
 	for _, old := range runs {
 		ctx := map[string]string{"run": old, "name": name}
-		for field, fieldValue := range conf["context"] {
+		for field, fieldValue := range contextOf(conf, old) {
 			if ctx[field] == "" {
 				ctx[field] = fieldValue
 			}

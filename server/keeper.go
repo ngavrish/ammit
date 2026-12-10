@@ -173,7 +173,7 @@ func handToFixer(ticket string, f *runFacts, phase string, conf Config) bool {
 			shortRun(prev), shortRun(f.run), f.summary)
 		ctx := map[string]string{"run": f.run, "name": ticket, "verdict": "DATA-GAPS",
 			"summary": note}
-		for field, fieldValue := range conf["context"] {
+		for field, fieldValue := range contextOf(conf, f.run) {
 			if ctx[field] == "" {
 				ctx[field] = fieldValue
 			}
@@ -242,7 +242,7 @@ func alertRefusedOnce(ticket, run string, conf Config) error {
 		"without becoming a run; the keeper stops asking until a run of it starts. Last refusal: %s",
 		ticket, shortRun(run), why)
 	ctx := map[string]string{"run": run, "name": ticket, "verdict": "RESUME-REFUSED", "summary": note}
-	for field, fieldValue := range conf["context"] {
+	for field, fieldValue := range contextOf(conf, run) {
 		if ctx[field] == "" {
 			ctx[field] = fieldValue
 		}

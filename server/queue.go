@@ -202,6 +202,9 @@ func pumpQueueSkipping(conf Config, held map[string]bool) error {
 	for field, fieldValue := range conf["context"] {
 		ctx[field] = fieldValue
 	}
+	for field, fieldValue := range chosen.Context {
+		ctx[field] = fieldValue
+	}
 	ctx["starter"] = chosen.Starter
 
 	mu.Lock()

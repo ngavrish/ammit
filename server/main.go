@@ -945,7 +945,7 @@ func main() {
 				ctx[field] = fieldText
 			}
 		}
-		for field, fallback := range conf["context"] {
+		for field, fallback := range contextOf(conf, in.Run) {
 			if ctx[field] == "" {
 				ctx[field] = fallback
 			}

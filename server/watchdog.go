@@ -936,7 +936,7 @@ func watchWaiting(conf Config, limit float64) {
 		}
 		action := conf.str("actions", "on_watchdog_wait", "stop_run")
 		ctx := map[string]string{"run": open.run, "name": open.name, "phase": phase}
-		for field, fieldValue := range conf["context"] {
+		for field, fieldValue := range contextOf(conf, open.run) {
 			ctx[field] = fieldValue
 		}
 		judge("run", open.run, open.name, rule, against, quiet, action, act(action, conf, ctx))
@@ -1227,7 +1227,7 @@ func haltChain(last wdCycle, d *dropFact, conf Config, limit float64) error {
 	wdSay(d.run, d.phase, "halted", d.cause, last.cycle, limit, nil, note)
 	ctx := map[string]string{"run": d.run, "name": d.name, "verdict": "WATCHDOG-HALTED",
 		"summary": note}
-	for field, fieldValue := range conf["context"] {
+	for field, fieldValue := range contextOf(conf, d.run) {
 		if ctx[field] == "" {
 			ctx[field] = fieldValue
 		}
@@ -1682,7 +1682,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 			note := "the fix run was refused by the orchestrator: " + why
 			ctx := map[string]string{"run": c.run, "name": drop.name, "verdict": "FIX-REFUSED",
 				"summary": "watchdog: " + drop.name + " cycle " + fmt.Sprint(c.cycle) + ": " + note}
-			for field, fieldValue := range conf["context"] {
+			for field, fieldValue := range contextOf(conf, c.run) {
 				if ctx[field] == "" {
 					ctx[field] = fieldValue
 				}
@@ -1813,7 +1813,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 		deployedAt, ok := deployedAfter(c.mergedAt.Float64)
 		if ok && conf.str("commands", "watchdog_deployed", "") != "" {
 			ctx := map[string]string{"pr": strings.Join(c.prs, " "), "run": c.run, "name": drop.name}
-			for field, fieldValue := range conf["context"] {
+			for field, fieldValue := range contextOf(conf, c.run) {
 				ctx[field] = fieldValue
 			}
 			if _, err := command("watchdog_deployed", conf, ctx); err != nil {
