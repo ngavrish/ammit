@@ -13,7 +13,10 @@ type Stand struct {
 	Priority float64
 	Tag      string
 	Default  bool
+	Context  map[string]string
 }
+
+var standSettings = map[string]bool{"slots": true, "priority": true, "tag": true, "default": true}
 
 func standsPath() string {
 	if path := env("AMMIT_STANDS", ""); path != "" {
@@ -44,7 +47,13 @@ func legacyStands(limits Config) Config {
 func standsOf(conf Config) []Stand {
 	stands := make([]Stand, 0, len(conf))
 	for standName, section := range conf {
-		candidate := Stand{Name: standName, Starter: section["starter"], Slots: 1, Tag: section["tag"]}
+		candidate := Stand{Name: standName, Starter: section["starter"], Slots: 1, Tag: section["tag"],
+			Context: map[string]string{}}
+		for field, fieldValue := range section {
+			if !standSettings[field] {
+				candidate.Context[field] = fieldValue
+			}
+		}
 		if count, err := strconv.ParseFloat(section["slots"], 64); err == nil {
 			candidate.Slots = count
 		}
@@ -77,4 +86,28 @@ func standOfRun(stands []Stand, runTag string) string {
 		}
 	}
 	return fallback
+}
+
+func runStand(run string) Stand {
+	var runTag string
+	mu.Lock()
+	settleScan(db.QueryRow(`SELECT coalesce(max(`+whereOf("payload")+`), '') FROM events
+	               WHERE run = ? AND kind = 'run_start'`, run).Scan(&runTag))
+	mu.Unlock()
+	stands := loadStands()
+	return standByName(stands, standOfRun(stands, runTag))
+}
+
+func contextOf(conf Config, run string) map[string]string {
+	merged := make(map[string]string, len(conf["context"]))
+	for field, fieldValue := range conf["context"] {
+		merged[field] = fieldValue
+	}
+	if run == "" {
+		return merged
+	}
+	for field, fieldValue := range runStand(run).Context {
+		merged[field] = fieldValue
+	}
+	return merged
 }

@@ -1,10 +1,15 @@
 docker:
-  starter:
+  starter: http://orchestrator:8081/run
+  approver: http://orchestrator:8081/approve/report
+  control: http://agent-runner:9099/cancel
+  worker: agentic-v-model-agent-runner-1
+  envd: http://envd:9100
   slots: 1
   priority: 1
   default: yes
 local:
   starter: http://host.docker.internal:PORT/api/run
+  control: http://host.docker.internal:PORT/cancel
   slots: 1
   priority: 2
   tag: local
