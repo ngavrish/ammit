@@ -1,10 +1,13 @@
 package main
 
 import (
+	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 func env(key, fallback string) string {
@@ -65,7 +68,31 @@ func loadConfig(path string) Config {
 	if err != nil {
 		return Config{}
 	}
-	return parseLimits(string(limitsYAML))
+	return withEnvLimits(parseLimits(string(limitsYAML)), os.LookupEnv)
+}
+
+var envReference = regexp.MustCompile(`^\$\{([A-Z][A-Z0-9_]*)\}$`)
+
+var envReferenceMissing sync.Map
+
+func withEnvLimits(conf Config, lookUp func(string) (string, bool)) Config {
+	for _, fields := range conf {
+		for field, setting := range fields {
+			reference := envReference.FindStringSubmatch(setting)
+			if reference == nil {
+				continue
+			}
+			envValue, isSet := lookUp(reference[1])
+			if !isSet || envValue == "" {
+				if _, alreadyLogged := envReferenceMissing.LoadOrStore(reference[1], true); !alreadyLogged {
+					log.Printf("ammit: limits: %s reads %s, which is not set here - no value, so no limit", field, reference[1])
+				}
+				envValue = ""
+			}
+			fields[field] = envValue
+		}
+	}
+	return conf
 }
 
 func indentOf(line string) int {

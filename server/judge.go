@@ -605,6 +605,10 @@ func weigh(conf Config) {
 			}
 		}
 
+		if judgeStages(openRun.run, conf, ctx) {
+			continue
+		}
+
 		noteSkip("judgeRepairLaps", judgeRepairLaps(openRun.run, conf, ctx))
 
 		for session, age := range openSpans(openRun.run, "session_start", "session_end", "session") {

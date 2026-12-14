@@ -7,9 +7,10 @@ queue:
   parallel: 1              # runs allowed at once
 
 timeouts:
-  run: 14400               # the whole thing
-  phase: 5400              # one phase
-  session: 3600            # one agent session
+  run: ${AMMIT_LIMIT_TIMEOUTS_RUN}
+  phase: ${AMMIT_LIMIT_TIMEOUTS_PHASE}
+  session: ${AMMIT_LIMIT_TIMEOUTS_SESSION}
+  stage_environment: ${AMMIT_LIMIT_TIMEOUTS_STAGE_ENVIRONMENT}
   # One wait for the model: ask, and get an answer back. The only limit that
   # can catch a call that never returns, because nothing inside the process
   # notices — there is no error to log and no retry to fire.
@@ -96,6 +97,9 @@ sample:
 
 # The names below refer to the commands underneath, so this service never needs
 # to know whether it is watching a container, a pod or a process.
+stages:
+  environment: ${AMMIT_LIMIT_STAGES_ENVIRONMENT}
+
 actions:
   # The one switch over every hand below. off: every limit is still judged
   # and written down, but nothing is stopped, retried or restarted - for a
@@ -105,6 +109,7 @@ actions:
   on_run_timeout: stop_run
   on_usd: stop_run
   on_phase_timeout: stop_phase
+  on_stage_timeout: ${AMMIT_LIMIT_ACTIONS_ON_STAGE_TIMEOUT}
   on_session_timeout: retry_session
   # The run went quiet everywhere. Whatever spoke last is what stopped speaking,
   # so aim at that session; only when the last thing said names no agent is
