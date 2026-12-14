@@ -63,9 +63,29 @@ func anchored(value string, anchors map[string]string) string {
 func loadConfig(path string) Config {
 	limitsYAML, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return Config{}
+		return withEnvLimits(Config{}, os.Environ())
 	}
-	return parseLimits(string(limitsYAML))
+	return withEnvLimits(parseLimits(string(limitsYAML)), os.Environ())
+}
+
+const envLimitPrefix = "AMMIT_LIMIT_"
+
+func withEnvLimits(conf Config, environment []string) Config {
+	for _, assignment := range environment {
+		variable, setting, hasSetting := strings.Cut(assignment, "=")
+		if !hasSetting || setting == "" || !strings.HasPrefix(variable, envLimitPrefix) {
+			continue
+		}
+		section, field, hasField := strings.Cut(strings.ToLower(strings.TrimPrefix(variable, envLimitPrefix)), "_")
+		if !hasField || section == "" || field == "" {
+			continue
+		}
+		if conf[section] == nil {
+			conf[section] = map[string]string{}
+		}
+		conf[section][field] = setting
+	}
+	return conf
 }
 
 func indentOf(line string) int {
