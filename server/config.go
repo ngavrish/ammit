@@ -1,10 +1,13 @@
 package main
 
 import (
+	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 func env(key, fallback string) string {
@@ -63,27 +66,31 @@ func anchored(value string, anchors map[string]string) string {
 func loadConfig(path string) Config {
 	limitsYAML, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
-		return withEnvLimits(Config{}, os.Environ())
+		return Config{}
 	}
-	return withEnvLimits(parseLimits(string(limitsYAML)), os.Environ())
+	return withEnvLimits(parseLimits(string(limitsYAML)), os.LookupEnv)
 }
 
-const envLimitPrefix = "AMMIT_LIMIT_"
+var envReference = regexp.MustCompile(`^\$\{([A-Z][A-Z0-9_]*)\}$`)
 
-func withEnvLimits(conf Config, environment []string) Config {
-	for _, assignment := range environment {
-		variable, setting, hasSetting := strings.Cut(assignment, "=")
-		if !hasSetting || setting == "" || !strings.HasPrefix(variable, envLimitPrefix) {
-			continue
+var envReferenceMissing sync.Map
+
+func withEnvLimits(conf Config, lookUp func(string) (string, bool)) Config {
+	for _, fields := range conf {
+		for field, setting := range fields {
+			reference := envReference.FindStringSubmatch(setting)
+			if reference == nil {
+				continue
+			}
+			envValue, isSet := lookUp(reference[1])
+			if !isSet || envValue == "" {
+				if _, alreadyLogged := envReferenceMissing.LoadOrStore(reference[1], true); !alreadyLogged {
+					log.Printf("ammit: limits: %s reads %s, which is not set here - no value, so no limit", field, reference[1])
+				}
+				envValue = ""
+			}
+			fields[field] = envValue
 		}
-		section, field, hasField := strings.Cut(strings.ToLower(strings.TrimPrefix(variable, envLimitPrefix)), "_")
-		if !hasField || section == "" || field == "" {
-			continue
-		}
-		if conf[section] == nil {
-			conf[section] = map[string]string{}
-		}
-		conf[section][field] = setting
 	}
 	return conf
 }
