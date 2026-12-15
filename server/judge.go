@@ -173,10 +173,20 @@ func recordStop(conf Config, ctx map[string]string) string {
 	if owner == "" {
 		owner = "ammit"
 	}
+	recorded := "stop recorded"
 	if openStop(ctx["run"], ctx["name"], owner) == 0 {
-		return "no stop recorded: the run is unknown, already finished, or already being stopped"
+		recorded = "no stop recorded: the run is unknown, already finished, or already being stopped"
 	}
-	return "stop recorded: the run writes its cancel marker at its next heartbeat"
+	command := "stop_run_now"
+	if hostRun(ctx["run"]) {
+		command = "stop_run_host"
+	}
+	return recorded + "; the runner was asked now: " + act(command, conf, ctx)
+}
+
+var defaultCommands = map[string]string{
+	"stop_run_now": `curl -sfS -m 10 -X POST {control} -H "Content-Type: application/json" ` +
+		`-d '{"scope":"run","id":"{name}","run":"{name}","run_id":"{run}","action":"stop"}'`,
 }
 
 var personCommands = map[string]bool{"approve_report": true}
@@ -188,7 +198,7 @@ func act(name string, conf Config, ctx map[string]string) string {
 	if stops(name) {
 		return recordStop(conf, ctx)
 	}
-	tmpl := conf.str("commands", name, "")
+	tmpl := conf.str("commands", name, defaultCommands[name])
 	if tmpl == "" {
 		return "no command named " + name
 	}
