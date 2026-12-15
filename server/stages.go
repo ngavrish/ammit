@@ -22,12 +22,6 @@ func stagePhases(conf Config, stage string) []string {
 	return strings.Fields(strings.ReplaceAll(conf.str("stages", stage, ""), ",", " "))
 }
 
-// stageOpenFor is how long at least one of the stage's phases has been open:
-// the union of their start-to-end spans, the one still open running to now.
-// Time the run spends in other phases while none of the stage's is open -
-// waiting on planning before envaccessknown may start - is not the stage's.
-// APF-2603 run 71210d72 was stopped at 908s of wall clock of which 371s were
-// the planning chain with no environment phase open.
 func stageOpenFor(run string, phases []string, now float64) (float64, bool) {
 	if len(phases) == 0 {
 		return 0, false
@@ -48,7 +42,7 @@ func stageOpenFor(run string, phases []string, now float64) (float64, bool) {
 	}
 	defer func() { logClose(eventRows.Close()) }()
 	openKeys := map[string]bool{}
-	seen := false
+	anyPhaseStarted := false
 	var total, openedAt float64
 	for eventRows.Next() {
 		var at float64
@@ -56,24 +50,27 @@ func stageOpenFor(run string, phases []string, now float64) (float64, bool) {
 		if eventRows.Scan(&at, &kind, &phase, &branch) != nil {
 			continue
 		}
-		key := phaseKey(phase, branch)
+		spanKey := phaseKey(phase, branch)
 		if kind == "phase_start" {
-			seen = true
+			anyPhaseStarted = true
 			if len(openKeys) == 0 {
 				openedAt = at
 			}
-			openKeys[key] = true
+			openKeys[spanKey] = true
 			continue
 		}
-		if !openKeys[key] {
+		if !openKeys[spanKey] {
 			continue
 		}
-		delete(openKeys, key)
+		delete(openKeys, spanKey)
 		if len(openKeys) == 0 {
 			total += at - openedAt
 		}
 	}
-	if !seen {
+	if !anyPhaseStarted {
+		return 0, false
+	}
+	if eventRows.Err() != nil {
 		return 0, false
 	}
 	if len(openKeys) > 0 {
