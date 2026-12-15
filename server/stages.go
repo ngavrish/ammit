@@ -22,7 +22,13 @@ func stagePhases(conf Config, stage string) []string {
 	return strings.Fields(strings.ReplaceAll(conf.str("stages", stage, ""), ",", " "))
 }
 
-func stageBegan(run string, phases []string) (float64, bool) {
+// stageOpenFor is how long at least one of the stage's phases has been open:
+// the union of their start-to-end spans, the one still open running to now.
+// Time the run spends in other phases while none of the stage's is open -
+// waiting on planning before envaccessknown may start - is not the stage's.
+// APF-2603 run 71210d72 was stopped at 908s of wall clock of which 371s were
+// the planning chain with no environment phase open.
+func stageOpenFor(run string, phases []string, now float64) (float64, bool) {
 	if len(phases) == 0 {
 		return 0, false
 	}
@@ -34,13 +40,46 @@ func stageBegan(run string, phases []string) (float64, bool) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	var began *float64
-	err := db.QueryRow(`SELECT min(at) FROM events WHERE run=? AND kind='phase_start'
-		AND coalesce(phase,'') IN (`+marks+`)`, queryValues...).Scan(&began)
-	if err != nil || began == nil {
+	eventRows, err := db.Query(`SELECT at, kind, coalesce(phase,''), coalesce(branch,'') FROM events
+		WHERE run=? AND kind IN ('phase_start','phase_end')
+		AND coalesce(phase,'') IN (`+marks+`) ORDER BY at, id`, queryValues...)
+	if err != nil {
 		return 0, false
 	}
-	return *began, true
+	defer func() { logClose(eventRows.Close()) }()
+	openKeys := map[string]bool{}
+	seen := false
+	var total, openedAt float64
+	for eventRows.Next() {
+		var at float64
+		var kind, phase, branch string
+		if eventRows.Scan(&at, &kind, &phase, &branch) != nil {
+			continue
+		}
+		key := phaseKey(phase, branch)
+		if kind == "phase_start" {
+			seen = true
+			if len(openKeys) == 0 {
+				openedAt = at
+			}
+			openKeys[key] = true
+			continue
+		}
+		if !openKeys[key] {
+			continue
+		}
+		delete(openKeys, key)
+		if len(openKeys) == 0 {
+			total += at - openedAt
+		}
+	}
+	if !seen {
+		return 0, false
+	}
+	if len(openKeys) > 0 {
+		total += now - openedAt
+	}
+	return total, true
 }
 
 func stagesOver(run string, conf Config) []stageSpan {
@@ -70,11 +109,11 @@ func stagesOver(run string, conf Config) []stageSpan {
 		if running == "" {
 			continue
 		}
-		began, ok := stageBegan(run, phases)
-		if !ok || now-began <= limit {
+		age, ok := stageOpenFor(run, phases, now)
+		if !ok || age <= limit {
 			continue
 		}
-		over = append(over, stageSpan{Name: stage, Limit: limit, Age: now - began, Open: running})
+		over = append(over, stageSpan{Name: stage, Limit: limit, Age: age, Open: running})
 	}
 	sort.Slice(over, func(left, right int) bool { return over[left].Name < over[right].Name })
 	return over
