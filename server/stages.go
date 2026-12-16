@@ -48,7 +48,7 @@ func stageOpenFor(run string, phases []string, now float64) (float64, bool) {
 		var at float64
 		var kind, phase, branch string
 		if eventRows.Scan(&at, &kind, &phase, &branch) != nil {
-			continue
+			return 0, false
 		}
 		spanKey := phaseKey(phase, branch)
 		if kind == "phase_start" {
