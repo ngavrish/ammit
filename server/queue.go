@@ -215,7 +215,8 @@ func pumpQueueSkipping(conf Config, held map[string]bool) error {
 	judge("queue", "", name, "stands."+stand+".slots", chosen.Slots, float64(busy[stand]+1), "started on "+stand, outcome)
 
 	if !strings.Contains(outcome, `"run_id"`) &&
-		(strings.Contains(outcome, "try again") || strings.Contains(outcome, "already running")) {
+		(strings.Contains(outcome, "try again") || strings.Contains(outcome, "already running") ||
+			standNotReached(outcome)) {
 		mu.Lock()
 		logExec(db.Exec(`UPDATE queue SET state='waiting', started=NULL, payload=? WHERE id=? AND coalesce(run,'') = ''`, asked, id))
 		mu.Unlock()
@@ -236,6 +237,10 @@ func pumpQueueSkipping(conf Config, held map[string]bool) error {
 		log.Printf("ammit: queue row %d (%s) refused on %s, closed: %s", id, name, stand, outcome)
 	}
 	return nil
+}
+
+func standNotReached(outcome string) bool {
+	return strings.Contains(outcome, "curl: (6)") || strings.Contains(outcome, "curl: (7)")
 }
 
 func standOfPayload(stands []Stand, payload string) string {
