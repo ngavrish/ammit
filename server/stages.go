@@ -10,10 +10,11 @@ import (
 const stagePrefix = "stage_"
 
 type stageSpan struct {
-	Name  string
-	Limit float64
-	Age   float64
-	Open  string
+	Name   string
+	Limit  float64
+	Age    float64
+	Open   string
+	Unread error
 }
 
 func (span stageSpan) rule() string { return "timeouts." + stagePrefix + span.Name }
@@ -22,9 +23,9 @@ func stagePhases(conf Config, stage string) []string {
 	return strings.Fields(strings.ReplaceAll(conf.str("stages", stage, ""), ",", " "))
 }
 
-func stageOpenFor(run string, phases []string, now float64) (float64, bool) {
+func stageOpenFor(run string, phases []string, now float64) (float64, string, error) {
 	if len(phases) == 0 {
-		return 0, false
+		return 0, "", nil
 	}
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(phases)), ",")
 	queryValues := make([]any, 0, len(phases)+1)
@@ -38,21 +39,19 @@ func stageOpenFor(run string, phases []string, now float64) (float64, bool) {
 		WHERE run=? AND kind IN ('phase_start','phase_end')
 		AND coalesce(phase,'') IN (`+marks+`) ORDER BY at, id`, queryValues...)
 	if err != nil {
-		return 0, false
+		return 0, "", err
 	}
 	defer func() { logClose(eventRows.Close()) }()
 	openKeys := map[string]bool{}
-	anyPhaseStarted := false
 	var total, openedAt float64
 	for eventRows.Next() {
 		var at float64
 		var kind, phase, branch string
-		if eventRows.Scan(&at, &kind, &phase, &branch) != nil {
-			return 0, false
+		if err := eventRows.Scan(&at, &kind, &phase, &branch); err != nil {
+			return 0, "", err
 		}
 		spanKey := phaseKey(phase, branch)
 		if kind == "phase_start" {
-			anyPhaseStarted = true
 			if len(openKeys) == 0 {
 				openedAt = at
 			}
@@ -67,20 +66,22 @@ func stageOpenFor(run string, phases []string, now float64) (float64, bool) {
 			total += at - openedAt
 		}
 	}
-	if !anyPhaseStarted {
-		return 0, false
+	if err := eventRows.Err(); err != nil {
+		return 0, "", err
 	}
-	if eventRows.Err() != nil {
-		return 0, false
+	if len(openKeys) == 0 {
+		return total, "", nil
 	}
-	if len(openKeys) > 0 {
-		total += now - openedAt
+	firstOpen := ""
+	for spanKey := range openKeys {
+		if firstOpen == "" || spanKey < firstOpen {
+			firstOpen = spanKey
+		}
 	}
-	return total, true
+	return total + now - openedAt, firstOpen, nil
 }
 
 func stagesOver(run string, conf Config) []stageSpan {
-	open := openPhases(run)
 	now := float64(time.Now().UnixNano()) / 1e9
 	over := make([]stageSpan, 0, len(conf["timeouts"]))
 	for timeoutName := range conf["timeouts"] {
@@ -92,25 +93,11 @@ func stagesOver(run string, conf Config) []stageSpan {
 			continue
 		}
 		stage := strings.TrimPrefix(timeoutName, stagePrefix)
-		phases := stagePhases(conf, stage)
-		member := map[string]bool{}
-		for _, phase := range phases {
-			member[phase] = true
-		}
-		running := ""
-		for phaseKey := range open {
-			if phase, _ := splitPhaseKey(phaseKey); member[phase] && (running == "" || phaseKey < running) {
-				running = phaseKey
-			}
-		}
-		if running == "" {
+		age, running, unread := stageOpenFor(run, stagePhases(conf, stage), now)
+		if unread == nil && (running == "" || age <= limit) {
 			continue
 		}
-		age, ok := stageOpenFor(run, phases, now)
-		if !ok || age <= limit {
-			continue
-		}
-		over = append(over, stageSpan{Name: stage, Limit: limit, Age: age, Open: running})
+		over = append(over, stageSpan{Name: stage, Limit: limit, Age: age, Open: running, Unread: unread})
 	}
 	sort.Slice(over, func(left, right int) bool { return over[left].Name < over[right].Name })
 	return over
@@ -118,6 +105,14 @@ func stagesOver(run string, conf Config) []stageSpan {
 
 func judgeStages(run string, conf Config, ctx map[string]string) bool {
 	for _, span := range stagesOver(run, conf) {
+		if span.Unread != nil {
+			if recently(span.rule()+".unread", run+span.Name, span.Limit) {
+				continue
+			}
+			judge("stage", run, span.Name, span.rule(), span.Limit, 0, "warn",
+				"limit not checked: the stage's events could not be read: "+span.Unread.Error())
+			continue
+		}
 		if recently(span.rule(), run+span.Name, span.Limit) {
 			continue
 		}
