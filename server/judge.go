@@ -596,7 +596,12 @@ func weigh(conf Config) {
 		}
 
 		if base, ok := conf.num("timeouts", "phase"); ok {
-			for phaseKey, age := range openPhases(openRun.run) {
+			livePhases, unread := openPhases(openRun.run)
+			if unread != nil && !recently("timeouts.phase.unread", openRun.run, base) {
+				judge("phase", openRun.run, "-", "timeouts.phase", base, 0, "warn",
+					"limit not checked: the run's open phases could not be read: "+unread.Error())
+			}
+			for phaseKey, age := range livePhases {
 				phase, branch := splitPhaseKey(phaseKey)
 				limit, named := base, "timeouts.phase"
 				if own, has := conf.num("timeouts", "phase_"+phase); has && own > 0 {
