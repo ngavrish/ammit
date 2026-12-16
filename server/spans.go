@@ -326,19 +326,22 @@ func quietFor(run string) (float64, string, string) {
 	return float64(time.Now().UnixNano())/1e9 - at, agent, phase
 }
 
-func openPhases(run string) map[string]float64 {
+func openPhases(run string) (map[string]float64, error) {
 	mu.Lock()
 	defer mu.Unlock()
 
 	phaseRows, err := db.Query(`
-		SELECT coalesce(phase,''), coalesce(branch,''), min(at) FROM events
-		WHERE run=? AND kind='phase_start' AND coalesce(phase,'') <> ''
-		  AND coalesce(phase,'') || '@' || coalesce(branch,'') NOT IN (
-		      SELECT coalesce(phase,'') || '@' || coalesce(branch,'')
-		      FROM events WHERE run=? AND kind='phase_end')
-		GROUP BY 1, 2`, run, run)
+		SELECT coalesce(started.phase,''), coalesce(started.branch,''), min(started.at) FROM events started
+		WHERE started.run=? AND started.kind='phase_start' AND coalesce(started.phase,'') <> ''
+		  AND NOT EXISTS (
+		      SELECT 1 FROM events ended
+		      WHERE ended.run=started.run AND ended.kind='phase_end'
+		        AND coalesce(ended.phase,'') = coalesce(started.phase,'')
+		        AND coalesce(ended.branch,'') = coalesce(started.branch,'')
+		        AND (ended.at > started.at OR (ended.at = started.at AND ended.id > started.id)))
+		GROUP BY 1, 2`, run)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { logClose(phaseRows.Close()) }()
 	now := float64(time.Now().UnixNano()) / 1e9
@@ -346,12 +349,12 @@ func openPhases(run string) map[string]float64 {
 	for phaseRows.Next() {
 		var phase, branch string
 		var at float64
-		if err := phaseRows.Scan(&phase, &branch, &at); err == nil {
-			live[phaseKey(phase, branch)] = now - at
+		if err := phaseRows.Scan(&phase, &branch, &at); err != nil {
+			return nil, err
 		}
+		live[phaseKey(phase, branch)] = now - at
 	}
-	_ = phaseRows.Err()
-	return live
+	return live, phaseRows.Err()
 }
 
 func phaseKey(phase, branch string) string {
