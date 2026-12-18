@@ -1052,7 +1052,23 @@ func startCycle(d *dropFact, root string, conf Config, limit float64) {
 		log.Printf("ammit: watchdog %s: cycle %d of %s is still %s", d.run, cycle.cycle, root, cycle.state)
 		return
 	}
-	cycleNumber := spentCycles(root) + 1
+	spent := spentCycles(root)
+	if limit > 0 && float64(spent) >= limit {
+		if _, noted := wdMeta("exhausted:" + root); !noted {
+			wdSetMeta("exhausted:"+root, wdNow())
+			why := fmt.Sprintf("watchdog cycle limit reached (%d/%.0f)", spent, limit)
+			wdSay(d.run, d.phase, wdExhausted, d.cause, spent, limit, nil, why)
+			ctx := map[string]string{"run": d.run, "name": d.name, "verdict": "WATCHDOG-EXHAUSTED", "summary": why}
+			for field, fieldValue := range contextOf(conf, d.run) {
+				if ctx[field] == "" {
+					ctx[field] = fieldValue
+				}
+			}
+			judge("run", d.run, d.name, "watchdog.exhausted", limit, float64(spent), "notify", act("notify", conf, ctx))
+		}
+		return
+	}
+	cycleNumber := spent + 1
 	now := wdNow()
 	if handsOff(conf) {
 
@@ -1596,6 +1612,11 @@ func over(c wdCycle, conf Config, key string, since float64) bool {
 	return ok && limit > 0 && wdNow()-since > limit
 }
 
+func mergeManual(mergeOutput, mergeCmd string) bool {
+	combined := strings.ToLower(mergeOutput + "\n" + mergeCmd)
+	return strings.Contains(combined, "manual merge required") || strings.Contains(combined, "auto-merge disabled")
+}
+
 func stepCycle(c wdCycle, conf Config, limit float64) error {
 
 	if c.state == wdResumed && c.resumedRun != "" {
@@ -1739,6 +1760,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 			return nil
 		}
 		mergeReplies := []string{}
+		manualMerge := mergeManual("", conf.str("commands", "watchdog_merge", ""))
 		for _, pullRequest := range prs {
 			if strings.ToUpper(pullRequest.State) == "MERGED" {
 				continue
@@ -1750,11 +1772,21 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 				answerConflict(c, drop, conf, limit, pullRequest.URL, mergeOutput, urls, fail)
 				return nil
 			}
+			if mergeManual(mergeOutput, "") {
+				manualMerge = true
+			}
 			mergeReplies = append(mergeReplies, pullRequest.URL+": "+mergeOutput)
 		}
+		if manualMerge {
+			wdSetMeta(fmt.Sprintf("manual_merge:%d", c.id), wdNow())
+		}
 		wdMove(c.id, wdMerging, "prs=?", jsonList(urls))
+		sayPrefix := "CI green; merge asked: "
+		if manualMerge {
+			sayPrefix = "CI green; manual merge required: "
+		}
 		wdSay(c.run, drop.phase, wdMerging, drop.cause, c.cycle, limit, urls,
-			"CI green; merge asked: "+strings.Join(mergeReplies, "; "))
+			sayPrefix+strings.Join(mergeReplies, "; "))
 	case wdMerging:
 		prs, err := prsOn(c.branch, conf)
 		if err != nil || len(prs) == 0 {
@@ -1763,11 +1795,24 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 			}
 			return nil
 		}
+		manual := mergeManual("", conf.str("commands", "watchdog_merge", ""))
+		if _, noted := wdMeta(fmt.Sprintf("manual_merge:%d", c.id)); noted {
+			manual = true
+		}
 		latest := 0.0
 		for _, pullRequest := range prs {
 			if strings.ToUpper(pullRequest.State) != "MERGED" {
 				if strings.ToUpper(pullRequest.State) == "CLOSED" {
+					if manual {
+						why := "PR " + pullRequest.URL + " was closed without merging"
+						wdMove(c.id, wdLeft, "why=?", why)
+						wdSay(c.run, drop.phase, wdLeft, drop.cause, c.cycle, limit, c.prs, why)
+						return nil
+					}
 					fail("PR " + pullRequest.URL + " was closed without merging")
+					return nil
+				}
+				if manual {
 					return nil
 				}
 				if over(c, conf, "watchdog_ci", since) {
