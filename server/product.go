@@ -115,8 +115,8 @@ type ProductManifest struct {
 	Extra           map[string]any          `db:"extra,json" yaml:",inline" json:"-"`
 	UpdatedAt       float64                 `db:"updated_at" yaml:"-" json:"-"`
 	Active          int64                   `db:"active" yaml:"-" json:"-"`
-	Pipelines       []ProductPipeline       `yaml:"pipelines,omitempty" json:"pipelines,omitempty"`
-	Stands          map[string]ProductStand `yaml:"stands,omitempty" json:"stands,omitempty"`
+	Pipelines       []ProductPipeline       `db_rel:"table=product_pipelines,fk=product_name,ref=name,conflict=product_name|pipeline_name,index=position,order=position,replace" yaml:"pipelines,omitempty" json:"pipelines,omitempty"`
+	Stands          map[string]ProductStand `db_rel:"table=product_stands,fk=product_name,ref=name,conflict=product_name|stand_name,map_key=stand_name,replace" yaml:"stands,omitempty" json:"stands,omitempty"`
 }
 
 var productRequired = []string{"name", "repos", "services", "suite"}
@@ -178,43 +178,6 @@ func etagOf(body []byte) string {
 	return `"` + hex.EncodeToString(sum[:8]) + `"`
 }
 
-func productTableWrites(manifest ProductManifest) []tableWrite {
-	manifest.UpdatedAt = float64(time.Now().UnixNano()) / 1e9
-	manifest.Active = 1
-	standRows := make([]ProductStand, 0, len(manifest.Stands))
-	for standName, standSpec := range manifest.Stands {
-		standSpec.ProductName = manifest.Name
-		standSpec.StandName = standName
-		standRows = append(standRows, standSpec)
-	}
-	pipelineRows := make([]ProductPipeline, 0, len(manifest.Pipelines))
-	for position, pipelineSpec := range manifest.Pipelines {
-		pipelineSpec.ProductName = manifest.Name
-		pipelineSpec.Position = int64(position)
-		pipelineRows = append(pipelineRows, pipelineSpec)
-	}
-	return []tableWrite{
-		{
-			table:         "products",
-			conflictCols:  []string{"name"},
-			preStatements: []sqlStatement{{sql: `UPDATE products SET active = 0 WHERE active <> 0`}},
-			rows:          manifest,
-		},
-		{
-			table:         "product_stands",
-			conflictCols:  []string{"product_name", "stand_name"},
-			preStatements: []sqlStatement{{sql: `DELETE FROM product_stands WHERE product_name = ?`, args: []any{manifest.Name}}},
-			rows:          standRows,
-		},
-		{
-			table:         "product_pipelines",
-			conflictCols:  []string{"product_name", "pipeline_name"},
-			preStatements: []sqlStatement{{sql: `DELETE FROM product_pipelines WHERE product_name = ?`, args: []any{manifest.Name}}},
-			rows:          pipelineRows,
-		},
-	}
-}
-
 func manifestFromDB(ctx context.Context, manifestName string) (ProductManifest, error) {
 	var manifest ProductManifest
 	var err error
@@ -226,21 +189,6 @@ func manifestFromDB(ctx context.Context, manifestName string) (ProductManifest, 
 	if err != nil {
 		return ProductManifest{}, err
 	}
-	var standRows []ProductStand
-	if err := loadObjects(ctx, "product_stands", "product_name = ?", []any{manifest.Name}, "", &standRows); err != nil {
-		return ProductManifest{}, err
-	}
-	if len(standRows) > 0 {
-		manifest.Stands = make(map[string]ProductStand, len(standRows))
-		for _, standRow := range standRows {
-			manifest.Stands[standRow.StandName] = standRow
-		}
-	}
-	var pipelineRows []ProductPipeline
-	if err := loadObjects(ctx, "product_pipelines", "product_name = ?", []any{manifest.Name}, "position", &pipelineRows); err != nil {
-		return ProductManifest{}, err
-	}
-	manifest.Pipelines = pipelineRows
 	return manifest, nil
 }
 
@@ -282,7 +230,13 @@ func seedProductFromFile(ctx context.Context, path string) string {
 	if len(broken) > 0 {
 		return fmt.Sprintf("not seeding from %s: %s", path, strings.Join(broken, "; "))
 	}
-	if err := saveTables(ctx, productTableWrites(seedManifest)...); err != nil {
+	seedManifest.UpdatedAt = float64(time.Now().UnixNano()) / 1e9
+	seedManifest.Active = 1
+	if err := saveObject(ctx, saveTarget{
+		table:         "products",
+		conflictCols:  []string{"name"},
+		preStatements: []sqlStatement{{sql: `UPDATE products SET active = 0 WHERE active <> 0`}},
+	}, seedManifest); err != nil {
 		return fmt.Sprintf("could not seed %q from %s: %v", seedManifest.Name, path, err)
 	}
 	return fmt.Sprintf("seeded product manifest %q (%d bytes) into database", seedManifest.Name, len(seedBytes))
@@ -358,7 +312,13 @@ func serveProduct(mux *http.ServeMux) {
 			http.Error(w, "refused, this is not a product:\n"+strings.Join(broken, "\n"), http.StatusBadRequest)
 			return
 		}
-		if err := saveTables(r.Context(), productTableWrites(parsedManifest)...); err != nil {
+		parsedManifest.UpdatedAt = float64(time.Now().UnixNano()) / 1e9
+		parsedManifest.Active = 1
+		if err := saveObject(r.Context(), saveTarget{
+			table:         "products",
+			conflictCols:  []string{"name"},
+			preStatements: []sqlStatement{{sql: `UPDATE products SET active = 0 WHERE active <> 0`}},
+		}, parsedManifest); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
