@@ -1309,9 +1309,10 @@ func main() {
 	serveCharts(mux)
 
 	serveUI(mux, confPath, env("AMMIT_CHARTS_URL", "/charts"))
-	productPath := env("AMMIT_PRODUCT", "/data/config/product.yml")
-	log.Printf("ammit: product manifest: %s", seedProductFromFile(context.Background(), productPath))
-	serveProduct(mux, productPath)
+	if seedPath := strings.TrimSpace(os.Getenv("AMMIT_PRODUCT")); seedPath != "" {
+		log.Printf("ammit: product manifest: %s", seedProductFromFile(context.Background(), seedPath))
+	}
+	serveProduct(mux)
 	serveTickets(mux, env("AMMIT_TICKETS", "/data/config/tickets.json"))
 
 	log.Printf("ammit: listening on :%s, limits from %s, db %s%s", port, confPath, dbLabel(dsn),

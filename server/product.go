@@ -584,25 +584,13 @@ func seedProductFromFile(ctx context.Context, path string) string {
 	return fmt.Sprintf("seeded product manifest %q (%d bytes) into database", seedManifest.Name, len(seedBytes))
 }
 
-func serveProduct(mux *http.ServeMux, path string) {
+func serveProduct(mux *http.ServeMux) {
 	loadManifest := func(w http.ResponseWriter, r *http.Request) (ProductManifest, []byte, bool) {
-		var manifest ProductManifest
-		var err error
-		if db != nil {
-			manifest, err = readProductDB(r.Context(), strings.TrimSpace(r.URL.Query().Get("name")))
-		} else {
-			fileBytes, readErr := os.ReadFile(filepath.Clean(path))
-			if readErr != nil {
-				http.Error(w, "ammit holds no product: "+readErr.Error(), http.StatusServiceUnavailable)
-				return ProductManifest{}, nil, false
-			}
-			var broken []string
-			manifest, broken = productBroken(fileBytes)
-			if len(broken) > 0 {
-				http.Error(w, "the product ammit holds is broken: "+strings.Join(broken, "; "), http.StatusInternalServerError)
-				return ProductManifest{}, nil, false
-			}
+		if db == nil {
+			http.Error(w, "ammit holds no product: database not initialized", http.StatusServiceUnavailable)
+			return ProductManifest{}, nil, false
 		}
+		manifest, err := readProductDB(r.Context(), strings.TrimSpace(r.URL.Query().Get("name")))
 		if err != nil {
 			msg := err.Error()
 			if errors.Is(err, sql.ErrNoRows) {
@@ -652,6 +640,10 @@ func serveProduct(mux *http.ServeMux, path string) {
 	})
 
 	mux.HandleFunc("PUT /product.yml", func(w http.ResponseWriter, r *http.Request) {
+		if db == nil {
+			http.Error(w, "database not initialized", http.StatusServiceUnavailable)
+			return
+		}
 		posted, err := io.ReadAll(io.LimitReader(r.Body, productMaxBytes))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -662,20 +654,9 @@ func serveProduct(mux *http.ServeMux, path string) {
 			http.Error(w, "refused, this is not a product:\n"+strings.Join(broken, "\n"), http.StatusBadRequest)
 			return
 		}
-		if db != nil {
-			if err := writeProductDB(r.Context(), parsedManifest); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-		} else {
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			if err := os.WriteFile(filepath.Clean(path), posted, 0o600); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
+		if err := writeProductDB(r.Context(), parsedManifest); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
 		log.Printf("ammit: product %q replaced (%d bytes)", parsedManifest.Name, len(posted))
 		w.WriteHeader(http.StatusNoContent)

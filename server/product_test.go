@@ -341,7 +341,7 @@ settings:
 	}
 
 	mux := http.NewServeMux()
-	serveProduct(mux, seedPath)
+	serveProduct(mux)
 
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/product.yml", nil))
