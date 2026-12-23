@@ -670,6 +670,10 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "kind is required"})
 			return
 		}
+		if e.s("kind") == "watchdog_fix" && !isActiveWatchdogFixRun(e.s("run")) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "run is not an active watchdogfix run"})
+			return
+		}
 
 		kept, dropped := recordOf(e)
 		store(kept)

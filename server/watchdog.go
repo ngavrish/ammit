@@ -1695,6 +1695,15 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 				wdSay(c.run, drop.phase, wdLeft, drop.cause, c.cycle, limit, nil, why)
 				return nil
 			}
+			_, _, fixVerdict := runOutcome(run)
+			if fixes := wdFixesForRun(run); len(fixes) > 0 && wdGreen[strings.ToUpper(fixVerdict)] {
+				if !resumeCycleNow(own, c, drop, conf, limit, fmt.Sprintf(
+					"fix %s updated %s directly; %s queued to resume from %s (source run %s, queue %%d)",
+					shortRun(run), strings.Join(fixes, "; "), drop.name, orDash(drop.phase), c.run)) {
+					return skipped("no action holds the cycle or queueResume refused")
+				}
+				return nil
+			}
 			fail(fmt.Sprintf("the fix run %s ended without a PR on %s", orDash(run), c.branch))
 			return nil
 		}
@@ -1901,21 +1910,13 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 					}
 					return nil
 				}
-				if drop.phase == "" {
-					if facts, err := readRunFacts(c.run); err == nil {
-						drop.phase = resumeFrom(facts)
-					}
-				}
-				queueID := queueResume(own, c, drop)
-				if queueID == 0 {
-					return skipped("queueResume found the ticket held and said so")
-				}
-				wdMove(c.id, wdResumed, "resume_queue=?", queueID)
-				wdSay(c.run, drop.phase, wdResumed, drop.cause, c.cycle, limit, c.prs, fmt.Sprintf(
+				if !resumeCycleNow(own, c, drop, conf, limit, fmt.Sprintf(
 					"no deploy reported success within timeouts.watchdog_deploy%s; the fix changes only "+
 						"paths the stack reads live (watchdog.live_paths), so %s is queued to resume from %s "+
-						"without one (source run %s, queue %d)", deploysSaid(c.mergedAt.Float64), drop.name,
-					orDash(drop.phase), c.run, queueID))
+						"without one (source run %s, queue %%d)", deploysSaid(c.mergedAt.Float64), drop.name,
+					orDash(drop.phase), c.run)) {
+					return skipped("queueResume found the ticket held and said so")
+				}
 				return nil
 			}
 			if err != nil {
@@ -2123,6 +2124,70 @@ func startParams(run string) map[string]any {
 
 func queueResume(own *ticketAction, c wdCycle, d *dropFact) int64 {
 	return queueCycleResume(own, d.name, resumePayload(c.run, d, false))
+}
+
+func isActiveWatchdogFixRun(runID string) bool {
+	if db == nil || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	var mode string
+	var finished sql.NullFloat64
+	mu.Lock()
+	err := db.QueryRow(`SELECT coalesce(mode,''), finished FROM runs WHERE run=?`, runID).Scan(&mode, &finished)
+	mu.Unlock()
+	return err == nil && mode == "watchdogfix" && !finished.Valid
+}
+
+func wdFixesForRun(runID string) []string {
+	if db == nil || strings.TrimSpace(runID) == "" {
+		return nil
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	fixRows, err := db.Query(
+		`SELECT coalesce(payload->>'target',''), coalesce(payload->>'detail','')
+		 FROM events WHERE run=? AND kind='watchdog_fix' ORDER BY at, id`,
+		runID)
+	if err != nil {
+		return nil
+	}
+	defer func() { logClose(fixRows.Close()) }()
+	fixLabels := make([]string, 0)
+	for fixRows.Next() {
+		var target, detail string
+		if fixRows.Scan(&target, &detail) != nil {
+			continue
+		}
+		if target == "" {
+			target = "stand"
+		}
+		if detail != "" {
+			fixLabels = append(fixLabels, target+" ("+detail+")")
+		} else {
+			fixLabels = append(fixLabels, target)
+		}
+	}
+	_ = fixRows.Err()
+	return fixLabels
+}
+
+func resumeCycleNow(own *ticketAction, cycleItem wdCycle, drop *dropFact, conf Config, limit float64, reasonFmt string) bool {
+	if own == nil {
+		return false
+	}
+	if drop.phase == "" {
+		if facts, err := readRunFacts(cycleItem.run); err == nil {
+			drop.phase = resumeFrom(facts)
+		}
+	}
+	queueID := queueResume(own, cycleItem, drop)
+	if queueID == 0 {
+		return false
+	}
+	wdMove(cycleItem.id, wdResumed, "resume_queue=?", queueID)
+	wdSay(cycleItem.run, drop.phase, wdResumed, drop.cause, cycleItem.cycle, limit, cycleItem.prs,
+		fmt.Sprintf(reasonFmt, queueID))
+	return true
 }
 
 func queueFreshResume(d *dropFact) (int64, *ticketAction) {
