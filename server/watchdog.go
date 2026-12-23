@@ -1710,14 +1710,9 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 
 		if why := queueRefusal(c.fixQueue); why != "" {
 			note := "the fix run was refused by the orchestrator: " + why
-			ctx := map[string]string{"run": c.run, "name": drop.name, "verdict": "FIX-REFUSED",
-				"summary": "watchdog: " + drop.name + " cycle " + fmt.Sprint(c.cycle) + ": " + note}
-			for field, fieldValue := range contextOf(conf, c.run) {
-				if ctx[field] == "" {
-					ctx[field] = fieldValue
-				}
-			}
-			judge("run", c.run, drop.name, "watchdog.refused", 1, 1, "notify", act("notify", conf, ctx))
+			summary := "watchdog: " + drop.name + " cycle " + fmt.Sprint(c.cycle) + ": " + note
+			judge("run", c.run, drop.name, "watchdog.refused", 1, 1, "notify",
+				notifyCycle(conf, c.run, drop.name, "FIX-REFUSED", summary))
 			fail(note)
 			return nil
 		}
@@ -1788,6 +1783,8 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 		}
 		if manualMerge {
 			wdSetMeta(fmt.Sprintf("manual_merge:%d", c.id), wdNow())
+			notifyCycle(conf, c.run, drop.name, "MANUAL-MERGE",
+				"watchdog: "+drop.name+" cycle "+fmt.Sprint(c.cycle)+": manual merge required for "+strings.Join(urls, " "))
 		}
 		wdMove(c.id, wdMerging, "prs=?", jsonList(urls))
 		sayPrefix := "CI green; merge asked: "
@@ -2120,6 +2117,16 @@ func startParams(run string) map[string]any {
 		return nil
 	}
 	return out
+}
+
+func notifyCycle(conf Config, runID, ticketName, verdict, summary string) string {
+	ctx := map[string]string{"run": runID, "name": ticketName, "verdict": verdict, "summary": summary}
+	for field, fieldValue := range contextOf(conf, runID) {
+		if ctx[field] == "" {
+			ctx[field] = fieldValue
+		}
+	}
+	return act("notify", conf, ctx)
 }
 
 func queueResume(own *ticketAction, c wdCycle, d *dropFact) int64 {
