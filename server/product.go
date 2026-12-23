@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -70,48 +69,54 @@ CREATE TABLE IF NOT EXISTS product_pipelines (
 );`
 
 type ProductStand struct {
-	Addresses map[string]any `yaml:"addresses,omitempty" json:"addresses,omitempty"`
-	Deploy    string         `yaml:"deploy,omitempty" json:"deploy,omitempty"`
-	Disabled  []string       `yaml:"disabled,omitempty" json:"disabled,omitempty"`
-	Services  map[string]any `yaml:"services,omitempty" json:"services,omitempty"`
-	Access    map[string]any `yaml:"access,omitempty" json:"access,omitempty"`
-	Sources   map[string]any `yaml:"sources,omitempty" json:"sources,omitempty"`
-	Extra     map[string]any `yaml:",inline" json:"-"`
+	ProductName string         `db:"product_name" yaml:"-" json:"-"`
+	StandName   string         `db:"stand_name" yaml:"-" json:"-"`
+	Addresses   map[string]any `db:"addresses,json" yaml:"addresses,omitempty" json:"addresses,omitempty"`
+	Deploy      string         `db:"deploy" yaml:"deploy,omitempty" json:"deploy,omitempty"`
+	Disabled    []string       `db:"disabled,json_array" yaml:"disabled,omitempty" json:"disabled,omitempty"`
+	Services    map[string]any `db:"services,json" yaml:"services,omitempty" json:"services,omitempty"`
+	Access      map[string]any `db:"access,json" yaml:"access,omitempty" json:"access,omitempty"`
+	Sources     map[string]any `db:"sources,json" yaml:"sources,omitempty" json:"sources,omitempty"`
+	Extra       map[string]any `db:"extra,json" yaml:",inline" json:"-"`
 }
 
 type ProductPipeline struct {
-	Name         string         `yaml:"name" json:"name"`
-	Key          []string       `yaml:"key,omitempty" json:"key,omitempty"`
-	WindowColumn string         `yaml:"window_column,omitempty" json:"window_column,omitempty"`
-	Hops         []any          `yaml:"hops,omitempty" json:"hops,omitempty"`
-	Extra        map[string]any `yaml:",inline" json:"-"`
+	ProductName  string         `db:"product_name" yaml:"-" json:"-"`
+	Name         string         `db:"pipeline_name" yaml:"name" json:"name"`
+	Position     int64          `db:"position" yaml:"-" json:"-"`
+	Key          []string       `db:"key_columns,json_array" yaml:"key,omitempty" json:"key,omitempty"`
+	WindowColumn string         `db:"window_column" yaml:"window_column,omitempty" json:"window_column,omitempty"`
+	Hops         []any          `db:"hops,json_array" yaml:"hops,omitempty" json:"hops,omitempty"`
+	Extra        map[string]any `db:"extra,json" yaml:",inline" json:"-"`
 }
 
 type ProductManifest struct {
-	Name            string                  `yaml:"name" json:"name"`
-	Root            string                  `yaml:"root,omitempty" json:"root,omitempty"`
-	Customer        string                  `yaml:"customer,omitempty" json:"customer,omitempty"`
-	Tracker         map[string]any          `yaml:"tracker,omitempty" json:"tracker,omitempty"`
-	Repos           []string                `yaml:"repos" json:"repos"`
-	BranchVars      map[string]string       `yaml:"branch_vars,omitempty" json:"branch_vars,omitempty"`
-	MapCheckout     string                  `yaml:"map_checkout,omitempty" json:"map_checkout,omitempty"`
-	SourceFallbacks []string                `yaml:"source_fallbacks,omitempty" json:"source_fallbacks,omitempty"`
-	Services        []string                `yaml:"services" json:"services"`
-	Suite           map[string]any          `yaml:"suite" json:"suite"`
-	Synonyms        map[string]any          `yaml:"synonyms,omitempty" json:"synonyms,omitempty"`
+	Name            string                  `db:"name" yaml:"name" json:"name"`
+	Root            string                  `db:"root" yaml:"root,omitempty" json:"root,omitempty"`
+	Customer        string                  `db:"customer" yaml:"customer,omitempty" json:"customer,omitempty"`
+	MapCheckout     string                  `db:"map_checkout" yaml:"map_checkout,omitempty" json:"map_checkout,omitempty"`
+	Tracker         map[string]any          `db:"tracker,json" yaml:"tracker,omitempty" json:"tracker,omitempty"`
+	Repos           []string                `db:"repos,json_array" yaml:"repos" json:"repos"`
+	BranchVars      map[string]string       `db:"branch_vars,json" yaml:"branch_vars,omitempty" json:"branch_vars,omitempty"`
+	SourceFallbacks []string                `db:"source_fallbacks,json_array" yaml:"source_fallbacks,omitempty" json:"source_fallbacks,omitempty"`
+	Services        []string                `db:"services,json_array" yaml:"services" json:"services"`
+	Suite           map[string]any          `db:"suite,json" yaml:"suite" json:"suite"`
+	Synonyms        map[string]any          `db:"synonyms,json" yaml:"synonyms,omitempty" json:"synonyms,omitempty"`
+	Rules           map[string]any          `db:"rules,json" yaml:"rules,omitempty" json:"rules,omitempty"`
+	Prompt          map[string]any          `db:"prompt,json" yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	RequiresFiles   []any                   `db:"requires_files,json_array" yaml:"requires_files,omitempty" json:"requires_files,omitempty"`
+	ExternalHosts   []any                   `db:"external_hosts,json_array" yaml:"external_hosts,omitempty" json:"external_hosts,omitempty"`
+	Credentials     map[string]any          `db:"credentials,json" yaml:"credentials,omitempty" json:"credentials,omitempty"`
+	Checks          map[string]any          `db:"checks,json" yaml:"checks,omitempty" json:"checks,omitempty"`
+	ConfigFiles     []any                   `db:"config_files,json_array" yaml:"config_files,omitempty" json:"config_files,omitempty"`
+	Requirements    map[string]any          `db:"requirements,json" yaml:"requirements,omitempty" json:"requirements,omitempty"`
+	BackendFlags    map[string]any          `db:"backend_flags,json" yaml:"backend_flags,omitempty" json:"backend_flags,omitempty"`
+	Settings        map[string]any          `db:"settings,json" yaml:"settings,omitempty" json:"settings,omitempty"`
+	Extra           map[string]any          `db:"extra,json" yaml:",inline" json:"-"`
+	UpdatedAt       float64                 `db:"updated_at" yaml:"-" json:"-"`
+	Active          int64                   `db:"active" yaml:"-" json:"-"`
 	Pipelines       []ProductPipeline       `yaml:"pipelines,omitempty" json:"pipelines,omitempty"`
-	Rules           map[string]any          `yaml:"rules,omitempty" json:"rules,omitempty"`
-	Prompt          map[string]any          `yaml:"prompt,omitempty" json:"prompt,omitempty"`
-	RequiresFiles   []any                   `yaml:"requires_files,omitempty" json:"requires_files,omitempty"`
-	ExternalHosts   []any                   `yaml:"external_hosts,omitempty" json:"external_hosts,omitempty"`
-	Credentials     map[string]any          `yaml:"credentials,omitempty" json:"credentials,omitempty"`
-	Checks          map[string]any          `yaml:"checks,omitempty" json:"checks,omitempty"`
-	ConfigFiles     []any                   `yaml:"config_files,omitempty" json:"config_files,omitempty"`
 	Stands          map[string]ProductStand `yaml:"stands,omitempty" json:"stands,omitempty"`
-	Requirements    map[string]any          `yaml:"requirements,omitempty" json:"requirements,omitempty"`
-	BackendFlags    map[string]any          `yaml:"backend_flags,omitempty" json:"backend_flags,omitempty"`
-	Settings        map[string]any          `yaml:"settings,omitempty" json:"settings,omitempty"`
-	Extra           map[string]any          `yaml:",inline" json:"-"`
 }
 
 var productRequired = []string{"name", "repos", "services", "suite"}
@@ -173,305 +178,69 @@ func etagOf(body []byte) string {
 	return `"` + hex.EncodeToString(sum[:8]) + `"`
 }
 
-func writeProductDB(ctx context.Context, manifest ProductManifest) error {
-	now := float64(time.Now().UnixNano()) / 1e9
-	type jsonField struct {
-		value any
-		empty string
-	}
-	encodeFields := func(fields []jsonField) ([]string, error) {
-		encodedValues := make([]string, len(fields))
-		for idx, field := range fields {
-			if field.value == nil {
-				encodedValues[idx] = field.empty
-				continue
-			}
-			encoded, err := json.Marshal(jsonable(field.value))
-			if err != nil {
-				return nil, err
-			}
-			encodedText := string(encoded)
-			if encodedText == "null" {
-				encodedValues[idx] = field.empty
-			} else {
-				encodedValues[idx] = encodedText
-			}
-		}
-		return encodedValues, nil
-	}
-
-	productJSON, err := encodeFields([]jsonField{
-		{manifest.Tracker, "{}"},
-		{manifest.Repos, "[]"},
-		{manifest.BranchVars, "{}"},
-		{manifest.SourceFallbacks, "[]"},
-		{manifest.Services, "[]"},
-		{manifest.Suite, "{}"},
-		{manifest.Synonyms, "{}"},
-		{manifest.Rules, "{}"},
-		{manifest.Prompt, "{}"},
-		{manifest.RequiresFiles, "[]"},
-		{manifest.ExternalHosts, "[]"},
-		{manifest.Credentials, "{}"},
-		{manifest.Checks, "{}"},
-		{manifest.ConfigFiles, "[]"},
-		{manifest.Requirements, "{}"},
-		{manifest.BackendFlags, "{}"},
-		{manifest.Settings, "{}"},
-		{manifest.Extra, "{}"},
-	})
-	if err != nil {
-		return err
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	txn, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	if _, err := txn.ExecContext(ctx, `UPDATE products SET active = 0 WHERE active <> 0`); err != nil {
-		_ = txn.Rollback()
-		return err
-	}
-	if _, err := txn.ExecContext(ctx, `
-		INSERT INTO products (
-			name, root, customer, map_checkout, tracker, repos, branch_vars, source_fallbacks,
-			services, suite, synonyms, rules, prompt, requires_files, external_hosts, credentials,
-			checks, config_files, requirements, backend_flags, settings, extra, updated_at, active
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-		ON CONFLICT (name) DO UPDATE SET
-			root = excluded.root,
-			customer = excluded.customer,
-			map_checkout = excluded.map_checkout,
-			tracker = excluded.tracker,
-			repos = excluded.repos,
-			branch_vars = excluded.branch_vars,
-			source_fallbacks = excluded.source_fallbacks,
-			services = excluded.services,
-			suite = excluded.suite,
-			synonyms = excluded.synonyms,
-			rules = excluded.rules,
-			prompt = excluded.prompt,
-			requires_files = excluded.requires_files,
-			external_hosts = excluded.external_hosts,
-			credentials = excluded.credentials,
-			checks = excluded.checks,
-			config_files = excluded.config_files,
-			requirements = excluded.requirements,
-			backend_flags = excluded.backend_flags,
-			settings = excluded.settings,
-			extra = excluded.extra,
-			updated_at = excluded.updated_at,
-			active = 1`,
-		manifest.Name, manifest.Root, manifest.Customer, manifest.MapCheckout,
-		productJSON[0], productJSON[1], productJSON[2], productJSON[3],
-		productJSON[4], productJSON[5], productJSON[6], productJSON[7], productJSON[8], productJSON[9],
-		productJSON[10], productJSON[11], productJSON[12], productJSON[13],
-		productJSON[14], productJSON[15], productJSON[16], productJSON[17], now); err != nil {
-		_ = txn.Rollback()
-		return err
-	}
-
-	if _, err := txn.ExecContext(ctx, `DELETE FROM product_stands WHERE product_name = ?`, manifest.Name); err != nil {
-		_ = txn.Rollback()
-		return err
-	}
+func productTableWrites(manifest ProductManifest) []tableWrite {
+	manifest.UpdatedAt = float64(time.Now().UnixNano()) / 1e9
+	manifest.Active = 1
+	standRows := make([]ProductStand, 0, len(manifest.Stands))
 	for standName, standSpec := range manifest.Stands {
-		standJSON, err := encodeFields([]jsonField{
-			{standSpec.Addresses, "{}"},
-			{standSpec.Disabled, "[]"},
-			{standSpec.Services, "{}"},
-			{standSpec.Access, "{}"},
-			{standSpec.Sources, "{}"},
-			{standSpec.Extra, "{}"},
-		})
-		if err != nil {
-			_ = txn.Rollback()
-			return err
-		}
-		if _, err := txn.ExecContext(ctx, `
-			INSERT INTO product_stands (product_name, stand_name, addresses, deploy, disabled, services, access, sources, extra)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			manifest.Name, standName, standJSON[0], standSpec.Deploy, standJSON[1],
-			standJSON[2], standJSON[3], standJSON[4], standJSON[5]); err != nil {
-			_ = txn.Rollback()
-			return err
-		}
+		standSpec.ProductName = manifest.Name
+		standSpec.StandName = standName
+		standRows = append(standRows, standSpec)
 	}
-
-	if _, err := txn.ExecContext(ctx, `DELETE FROM product_pipelines WHERE product_name = ?`, manifest.Name); err != nil {
-		_ = txn.Rollback()
-		return err
-	}
+	pipelineRows := make([]ProductPipeline, 0, len(manifest.Pipelines))
 	for position, pipelineSpec := range manifest.Pipelines {
-		pipelineJSON, err := encodeFields([]jsonField{
-			{pipelineSpec.Key, "[]"},
-			{pipelineSpec.Hops, "[]"},
-			{pipelineSpec.Extra, "{}"},
-		})
-		if err != nil {
-			_ = txn.Rollback()
-			return err
-		}
-		if _, err := txn.ExecContext(ctx, `
-			INSERT INTO product_pipelines (product_name, pipeline_name, position, key_columns, window_column, hops, extra)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			manifest.Name, pipelineSpec.Name, int64(position), pipelineJSON[0],
-			pipelineSpec.WindowColumn, pipelineJSON[1], pipelineJSON[2]); err != nil {
-			_ = txn.Rollback()
-			return err
-		}
+		pipelineSpec.ProductName = manifest.Name
+		pipelineSpec.Position = int64(position)
+		pipelineRows = append(pipelineRows, pipelineSpec)
 	}
-
-	return txn.Commit()
+	return []tableWrite{
+		{
+			table:         "products",
+			conflictCols:  []string{"name"},
+			preStatements: []sqlStatement{{sql: `UPDATE products SET active = 0 WHERE active <> 0`}},
+			rows:          manifest,
+		},
+		{
+			table:         "product_stands",
+			conflictCols:  []string{"product_name", "stand_name"},
+			preStatements: []sqlStatement{{sql: `DELETE FROM product_stands WHERE product_name = ?`, args: []any{manifest.Name}}},
+			rows:          standRows,
+		},
+		{
+			table:         "product_pipelines",
+			conflictCols:  []string{"product_name", "pipeline_name"},
+			preStatements: []sqlStatement{{sql: `DELETE FROM product_pipelines WHERE product_name = ?`, args: []any{manifest.Name}}},
+			rows:          pipelineRows,
+		},
+	}
 }
 
-func readProductDB(ctx context.Context, manifestName string) (ProductManifest, error) {
-	mu.Lock()
-	defer mu.Unlock()
+func manifestFromDB(ctx context.Context, manifestName string) (ProductManifest, error) {
 	var manifest ProductManifest
-	var trackerJSON, reposJSON, branchVarsJSON, fallbacksJSON string
-	var servicesJSON, suiteJSON, synonymsJSON, rulesJSON, promptJSON string
-	var requiresFilesJSON, externalHostsJSON, credentialsJSON, checksJSON, configFilesJSON string
-	var requirementsJSON, backendFlagsJSON, settingsJSON, extraJSON string
-
-	const selectCols = `
-		SELECT name, root, customer, map_checkout, tracker, repos, branch_vars, source_fallbacks,
-		       services, suite, synonyms, rules, prompt, requires_files, external_hosts, credentials,
-		       checks, config_files, requirements, backend_flags, settings, extra
-		FROM products`
-	var row *sql.Row
+	var err error
 	if manifestName != "" {
-		row = db.QueryRowContext(ctx, selectCols+` WHERE name = ?`, manifestName)
+		err = loadObjects(ctx, "products", "name = ?", []any{manifestName}, "", &manifest)
 	} else {
-		row = db.QueryRowContext(ctx, selectCols+` ORDER BY active DESC, updated_at DESC LIMIT 1`)
+		err = loadObjects(ctx, "products", "", nil, "active DESC, updated_at DESC", &manifest)
 	}
-	if err := row.Scan(
-		&manifest.Name, &manifest.Root, &manifest.Customer, &manifest.MapCheckout,
-		&trackerJSON, &reposJSON, &branchVarsJSON, &fallbacksJSON,
-		&servicesJSON, &suiteJSON, &synonymsJSON, &rulesJSON, &promptJSON,
-		&requiresFilesJSON, &externalHostsJSON, &credentialsJSON, &checksJSON, &configFilesJSON,
-		&requirementsJSON, &backendFlagsJSON, &settingsJSON, &extraJSON,
-	); err != nil {
-		return ProductManifest{}, err
-	}
-	for _, column := range []struct {
-		jsonText string
-		target   any
-	}{
-		{trackerJSON, &manifest.Tracker},
-		{reposJSON, &manifest.Repos},
-		{branchVarsJSON, &manifest.BranchVars},
-		{fallbacksJSON, &manifest.SourceFallbacks},
-		{servicesJSON, &manifest.Services},
-		{suiteJSON, &manifest.Suite},
-		{synonymsJSON, &manifest.Synonyms},
-		{rulesJSON, &manifest.Rules},
-		{promptJSON, &manifest.Prompt},
-		{requiresFilesJSON, &manifest.RequiresFiles},
-		{externalHostsJSON, &manifest.ExternalHosts},
-		{credentialsJSON, &manifest.Credentials},
-		{checksJSON, &manifest.Checks},
-		{configFilesJSON, &manifest.ConfigFiles},
-		{requirementsJSON, &manifest.Requirements},
-		{backendFlagsJSON, &manifest.BackendFlags},
-		{settingsJSON, &manifest.Settings},
-		{extraJSON, &manifest.Extra},
-	} {
-		if trimmed := strings.TrimSpace(column.jsonText); trimmed != "" {
-			if err := json.Unmarshal([]byte(trimmed), column.target); err != nil {
-				return ProductManifest{}, err
-			}
-		}
-	}
-
-	standRows, err := db.QueryContext(ctx, `
-		SELECT stand_name, addresses, deploy, disabled, services, access, sources, extra
-		FROM product_stands WHERE product_name = ?`, manifest.Name)
 	if err != nil {
 		return ProductManifest{}, err
 	}
-	stands := make(map[string]ProductStand)
-	for standRows.Next() {
-		var standName, addrJSON, disabledJSON, standServicesJSON, accessJSON, sourcesJSON, standExtraJSON string
-		var standSpec ProductStand
-		if err := standRows.Scan(
-			&standName, &addrJSON, &standSpec.Deploy, &disabledJSON,
-			&standServicesJSON, &accessJSON, &sourcesJSON, &standExtraJSON,
-		); err != nil {
-			closeRows(standRows)
-			return ProductManifest{}, err
-		}
-		for _, column := range []struct {
-			jsonText string
-			target   any
-		}{
-			{addrJSON, &standSpec.Addresses},
-			{disabledJSON, &standSpec.Disabled},
-			{standServicesJSON, &standSpec.Services},
-			{accessJSON, &standSpec.Access},
-			{sourcesJSON, &standSpec.Sources},
-			{standExtraJSON, &standSpec.Extra},
-		} {
-			if trimmed := strings.TrimSpace(column.jsonText); trimmed != "" {
-				if err := json.Unmarshal([]byte(trimmed), column.target); err != nil {
-					closeRows(standRows)
-					return ProductManifest{}, err
-				}
-			}
-		}
-		stands[standName] = standSpec
-	}
-	if err := standRows.Err(); err != nil {
-		closeRows(standRows)
+	var standRows []ProductStand
+	if err := loadObjects(ctx, "product_stands", "product_name = ?", []any{manifest.Name}, "", &standRows); err != nil {
 		return ProductManifest{}, err
 	}
-	closeRows(standRows)
-	if len(stands) > 0 {
-		manifest.Stands = stands
+	if len(standRows) > 0 {
+		manifest.Stands = make(map[string]ProductStand, len(standRows))
+		for _, standRow := range standRows {
+			manifest.Stands[standRow.StandName] = standRow
+		}
 	}
-
-	pipelineRows, err := db.QueryContext(ctx, `
-		SELECT pipeline_name, key_columns, window_column, hops, extra
-		FROM product_pipelines WHERE product_name = ? ORDER BY position`, manifest.Name)
-	if err != nil {
+	var pipelineRows []ProductPipeline
+	if err := loadObjects(ctx, "product_pipelines", "product_name = ?", []any{manifest.Name}, "position", &pipelineRows); err != nil {
 		return ProductManifest{}, err
 	}
-	var pipelines []ProductPipeline
-	for pipelineRows.Next() {
-		var keyJSON, hopsJSON, pipelineExtraJSON string
-		var pipelineSpec ProductPipeline
-		if err := pipelineRows.Scan(
-			&pipelineSpec.Name, &keyJSON, &pipelineSpec.WindowColumn, &hopsJSON, &pipelineExtraJSON,
-		); err != nil {
-			closeRows(pipelineRows)
-			return ProductManifest{}, err
-		}
-		for _, column := range []struct {
-			jsonText string
-			target   any
-		}{
-			{keyJSON, &pipelineSpec.Key},
-			{hopsJSON, &pipelineSpec.Hops},
-			{pipelineExtraJSON, &pipelineSpec.Extra},
-		} {
-			if trimmed := strings.TrimSpace(column.jsonText); trimmed != "" {
-				if err := json.Unmarshal([]byte(trimmed), column.target); err != nil {
-					closeRows(pipelineRows)
-					return ProductManifest{}, err
-				}
-			}
-		}
-		pipelines = append(pipelines, pipelineSpec)
-	}
-	if err := pipelineRows.Err(); err != nil {
-		closeRows(pipelineRows)
-		return ProductManifest{}, err
-	}
-	closeRows(pipelineRows)
-	manifest.Pipelines = pipelines
-
+	manifest.Pipelines = pipelineRows
 	return manifest, nil
 }
 
@@ -513,7 +282,7 @@ func seedProductFromFile(ctx context.Context, path string) string {
 	if len(broken) > 0 {
 		return fmt.Sprintf("not seeding from %s: %s", path, strings.Join(broken, "; "))
 	}
-	if err := writeProductDB(ctx, seedManifest); err != nil {
+	if err := saveTables(ctx, productTableWrites(seedManifest)...); err != nil {
 		return fmt.Sprintf("could not seed %q from %s: %v", seedManifest.Name, path, err)
 	}
 	return fmt.Sprintf("seeded product manifest %q (%d bytes) into database", seedManifest.Name, len(seedBytes))
@@ -525,7 +294,7 @@ func serveProduct(mux *http.ServeMux) {
 			http.Error(w, "ammit holds no product: database not initialized", http.StatusServiceUnavailable)
 			return ProductManifest{}, nil, false
 		}
-		manifest, err := readProductDB(r.Context(), strings.TrimSpace(r.URL.Query().Get("name")))
+		manifest, err := manifestFromDB(r.Context(), strings.TrimSpace(r.URL.Query().Get("name")))
 		if err != nil {
 			msg := err.Error()
 			if errors.Is(err, sql.ErrNoRows) {
@@ -589,7 +358,7 @@ func serveProduct(mux *http.ServeMux) {
 			http.Error(w, "refused, this is not a product:\n"+strings.Join(broken, "\n"), http.StatusBadRequest)
 			return
 		}
-		if err := writeProductDB(r.Context(), parsedManifest); err != nil {
+		if err := saveTables(r.Context(), productTableWrites(parsedManifest)...); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

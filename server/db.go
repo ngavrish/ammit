@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -420,4 +421,268 @@ func readOnly(ctx context.Context, q string, each func(*sql.Rows) error) error {
 		return err
 	}
 	return queried.Err()
+}
+
+type tableWrite struct {
+	table         string
+	conflictCols  []string
+	preStatements []sqlStatement
+	rows          any
+}
+
+type sqlStatement struct {
+	sql  string
+	args []any
+}
+
+type dbColumn struct {
+	fieldIndex int
+	columnName string
+	jsonEmpty  string
+}
+
+func dbColumnsOf(structType reflect.Type) ([]dbColumn, error) {
+	if structType.Kind() != reflect.Struct {
+		return nil, fmt.Errorf("expected struct, got %s", structType.Kind())
+	}
+	columns := make([]dbColumn, 0, structType.NumField())
+	for fieldIdx := range structType.NumField() {
+		structField := structType.Field(fieldIdx)
+		tagValue := structField.Tag.Get("db")
+		if tagValue == "" || tagValue == "-" {
+			continue
+		}
+		tagParts := strings.Split(tagValue, ",")
+		columnName := strings.TrimSpace(tagParts[0])
+		if columnName == "" {
+			continue
+		}
+		jsonEmpty := ""
+		if len(tagParts) > 1 {
+			switch strings.TrimSpace(tagParts[1]) {
+			case "json":
+				jsonEmpty = "{}"
+			case "json_array":
+				jsonEmpty = "[]"
+			}
+		}
+		columns = append(columns, dbColumn{
+			fieldIndex: fieldIdx,
+			columnName: columnName,
+			jsonEmpty:  jsonEmpty,
+		})
+	}
+	return columns, nil
+}
+
+func encodeRowValues(rowValue reflect.Value, columns []dbColumn) ([]any, error) {
+	encodedValues := make([]any, 0, len(columns))
+	for _, column := range columns {
+		fieldValue := rowValue.Field(column.fieldIndex).Interface()
+		if column.jsonEmpty == "" {
+			encodedValues = append(encodedValues, fieldValue)
+			continue
+		}
+		if rowValue.Field(column.fieldIndex).IsNil() {
+			encodedValues = append(encodedValues, column.jsonEmpty)
+			continue
+		}
+		encoded, err := json.Marshal(jsonable(fieldValue))
+		if err != nil {
+			return nil, err
+		}
+		encodedText := string(encoded)
+		if encodedText == "null" {
+			encodedValues = append(encodedValues, column.jsonEmpty)
+		} else {
+			encodedValues = append(encodedValues, encodedText)
+		}
+	}
+	return encodedValues, nil
+}
+
+func buildUpsertSQL(tableName string, columns []dbColumn, conflictCols []string) string {
+	var builder strings.Builder
+	builder.WriteString("INSERT INTO ")
+	builder.WriteString(tableName)
+	builder.WriteString(" (")
+	for colIdx, column := range columns {
+		if colIdx > 0 {
+			builder.WriteString(", ")
+		}
+		builder.WriteString(column.columnName)
+	}
+	builder.WriteString(") VALUES (")
+	for colIdx := range columns {
+		if colIdx > 0 {
+			builder.WriteString(", ")
+		}
+		builder.WriteByte('?')
+	}
+	builder.WriteByte(')')
+	if len(conflictCols) > 0 {
+		conflictSet := make(map[string]bool, len(conflictCols))
+		for _, conflictCol := range conflictCols {
+			conflictSet[conflictCol] = true
+		}
+		builder.WriteString(" ON CONFLICT (")
+		builder.WriteString(strings.Join(conflictCols, ", "))
+		builder.WriteString(") DO UPDATE SET ")
+		updatedCount := 0
+		for _, column := range columns {
+			if conflictSet[column.columnName] {
+				continue
+			}
+			if updatedCount > 0 {
+				builder.WriteString(", ")
+			}
+			builder.WriteString(column.columnName)
+			builder.WriteString(" = excluded.")
+			builder.WriteString(column.columnName)
+			updatedCount++
+		}
+	}
+	return builder.String()
+}
+
+func saveTables(ctx context.Context, writes ...tableWrite) error {
+	mu.Lock()
+	defer mu.Unlock()
+	txn, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	for _, write := range writes {
+		for _, statement := range write.preStatements {
+			if _, err := txn.ExecContext(ctx, statement.sql, statement.args...); err != nil {
+				_ = txn.Rollback()
+				return err
+			}
+		}
+		rowsVal := reflect.ValueOf(write.rows)
+		for rowsVal.Kind() == reflect.Pointer {
+			rowsVal = rowsVal.Elem()
+		}
+		var sliceVal reflect.Value
+		if rowsVal.Kind() == reflect.Slice {
+			sliceVal = rowsVal
+		} else {
+			sliceVal = reflect.MakeSlice(reflect.SliceOf(rowsVal.Type()), 1, 1)
+			sliceVal.Index(0).Set(rowsVal)
+		}
+		if sliceVal.Len() == 0 {
+			continue
+		}
+		columns, err := dbColumnsOf(sliceVal.Type().Elem())
+		if err != nil {
+			_ = txn.Rollback()
+			return err
+		}
+		upsertSQL := buildUpsertSQL(write.table, columns, write.conflictCols)
+		for rowIdx := range sliceVal.Len() {
+			rowArgs, err := encodeRowValues(sliceVal.Index(rowIdx), columns)
+			if err != nil {
+				_ = txn.Rollback()
+				return err
+			}
+			if _, err := txn.ExecContext(ctx, upsertSQL, rowArgs...); err != nil {
+				_ = txn.Rollback()
+				return err
+			}
+		}
+	}
+	return txn.Commit()
+}
+
+func loadObjects(ctx context.Context, tableName, whereClause string, args []any, orderBy string, dest any) error {
+	destPtr := reflect.ValueOf(dest)
+	if destPtr.Kind() != reflect.Pointer || destPtr.IsNil() {
+		return errors.New("loadObjects destination must be a non-nil pointer")
+	}
+	destVal := destPtr.Elem()
+	isSlice := destVal.Kind() == reflect.Slice
+	elemType := destVal.Type()
+	if isSlice {
+		elemType = elemType.Elem()
+	}
+	columns, err := dbColumnsOf(elemType)
+	if err != nil {
+		return err
+	}
+
+	var builder strings.Builder
+	builder.WriteString("SELECT ")
+	for colIdx, column := range columns {
+		if colIdx > 0 {
+			builder.WriteString(", ")
+		}
+		builder.WriteString(column.columnName)
+	}
+	builder.WriteString(" FROM ")
+	builder.WriteString(tableName)
+	if whereClause != "" {
+		builder.WriteString(" WHERE ")
+		builder.WriteString(whereClause)
+	}
+	if orderBy != "" {
+		builder.WriteString(" ORDER BY ")
+		builder.WriteString(orderBy)
+	}
+	if !isSlice {
+		builder.WriteString(" LIMIT 1")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	queried, err := db.QueryContext(ctx, builder.String(), args...)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = queried.Close() }()
+
+	loadedRows := reflect.MakeSlice(reflect.SliceOf(elemType), 0, 4)
+	for queried.Next() {
+		elemPtr := reflect.New(elemType)
+		elemStruct := elemPtr.Elem()
+		jsonTexts := make([]string, len(columns))
+		scanTargets := make([]any, len(columns))
+		for colIdx, column := range columns {
+			if column.jsonEmpty != "" {
+				scanTargets[colIdx] = &jsonTexts[colIdx]
+			} else {
+				scanTargets[colIdx] = elemStruct.Field(column.fieldIndex).Addr().Interface()
+			}
+		}
+		if err := queried.Scan(scanTargets...); err != nil {
+			return err
+		}
+		for colIdx, column := range columns {
+			if column.jsonEmpty == "" {
+				continue
+			}
+			trimmed := strings.TrimSpace(jsonTexts[colIdx])
+			if trimmed == "" {
+				continue
+			}
+			if err := json.Unmarshal([]byte(trimmed), elemStruct.Field(column.fieldIndex).Addr().Interface()); err != nil {
+				return err
+			}
+		}
+		loadedRows = reflect.Append(loadedRows, elemStruct)
+		if !isSlice {
+			break
+		}
+	}
+	if err := queried.Err(); err != nil {
+		return err
+	}
+	if !isSlice {
+		if loadedRows.Len() == 0 {
+			return sql.ErrNoRows
+		}
+		destVal.Set(loadedRows.Index(0))
+		return nil
+	}
+	destVal.Set(loadedRows)
+	return nil
 }

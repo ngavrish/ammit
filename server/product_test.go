@@ -175,13 +175,13 @@ func (c *memRelationalConn) QueryContext(_ context.Context, query string, args [
 		rowValues := make([][]driver.Value, 0, len(standEntries))
 		for _, standEntry := range standEntries {
 			rowValues = append(rowValues, []driver.Value{
-				standEntry.standName, standEntry.addresses, standEntry.deploy,
+				standEntry.productName, standEntry.standName, standEntry.addresses, standEntry.deploy,
 				standEntry.disabled, standEntry.services, standEntry.access,
 				standEntry.sources, standEntry.extra,
 			})
 		}
 		return &memRows{
-			cols: []string{"stand_name", "addresses", "deploy", "disabled", "services", "access", "sources", "extra"},
+			cols: []string{"product_name", "stand_name", "addresses", "deploy", "disabled", "services", "access", "sources", "extra"},
 			vals: rowValues,
 		}, nil
 	}
@@ -191,12 +191,12 @@ func (c *memRelationalConn) QueryContext(_ context.Context, query string, args [
 		rowValues := make([][]driver.Value, 0, len(pipelineEntries))
 		for _, pipelineEntry := range pipelineEntries {
 			rowValues = append(rowValues, []driver.Value{
-				pipelineEntry.pipelineName, pipelineEntry.keyColumns,
-				pipelineEntry.windowColumn, pipelineEntry.hops, pipelineEntry.extra,
+				pipelineEntry.productName, pipelineEntry.pipelineName, pipelineEntry.position,
+				pipelineEntry.keyColumns, pipelineEntry.windowColumn, pipelineEntry.hops, pipelineEntry.extra,
 			})
 		}
 		return &memRows{
-			cols: []string{"pipeline_name", "key_columns", "window_column", "hops", "extra"},
+			cols: []string{"product_name", "pipeline_name", "position", "key_columns", "window_column", "hops", "extra"},
 			vals: rowValues,
 		}, nil
 	}
@@ -214,7 +214,7 @@ func (c *memRelationalConn) QueryContext(_ context.Context, query string, args [
 		"name", "root", "customer", "map_checkout", "tracker", "repos", "branch_vars",
 		"source_fallbacks", "services", "suite", "synonyms", "rules", "prompt",
 		"requires_files", "external_hosts", "credentials", "checks", "config_files",
-		"requirements", "backend_flags", "settings", "extra",
+		"requirements", "backend_flags", "settings", "extra", "updated_at", "active",
 	}
 	if selectedProduct == nil {
 		return &memRows{cols: cols}, nil
@@ -231,6 +231,7 @@ func (c *memRelationalConn) QueryContext(_ context.Context, query string, args [
 			selectedProduct.checks, selectedProduct.configFiles,
 			selectedProduct.requirements, selectedProduct.backendFlags,
 			selectedProduct.settings, selectedProduct.extra,
+			selectedProduct.updatedAt, selectedProduct.active,
 		}},
 	}, nil
 }
