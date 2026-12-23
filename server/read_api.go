@@ -981,6 +981,8 @@ func serveReadAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /requests/stats", getRequestStats)
 }
 
+const runModeExpr = `coalesce(nullif((SELECT f.mode FROM flows f WHERE f.run = r.run), ''), (SELECT s.payload->'tags'->>'mode' FROM events s WHERE s.run = r.run AND s.kind = 'run_start' ORDER BY s.id LIMIT 1))`
+
 func getRuns(w http.ResponseWriter, r *http.Request) {
 	asked := r.URL.Query()
 	if err := checkParams(asked, "name", "run", "prefix", "mode", "finished", "limit", "order", "reached"); err != nil {
@@ -1020,7 +1022,7 @@ func getRuns(w http.ResponseWriter, r *http.Request) {
 	if prefix := asked.Get("prefix"); prefix != "" {
 		where.add(`r.run LIKE ? ESCAPE '\'`, likePrefix(prefix))
 	}
-	where.in("coalesce(nullif((SELECT f.mode FROM flows f WHERE f.run = r.run), ''), (SELECT s.payload->'tags'->>'mode' FROM events s WHERE s.run = r.run AND s.kind = 'run_start' ORDER BY s.id LIMIT 1))", listParam(asked, "mode"))
+	where.in(runModeExpr, listParam(asked, "mode"))
 	if finished {
 		where.add("r.finished IS NOT NULL")
 	}
@@ -1035,7 +1037,7 @@ func getRuns(w http.ResponseWriter, r *http.Request) {
 	                     WHEN EXISTS (SELECT 1 FROM ticket_actions a WHERE a.kind = 'stop'
 	                                  AND a.run = r.run AND a.state = 'open') THEN 'closing'
 	                     ELSE 'running' END AS state,
-	                coalesce(nullif((SELECT f.mode FROM flows f WHERE f.run = r.run), ''), (SELECT s.payload->'tags'->>'mode' FROM events s WHERE s.run = r.run AND s.kind = 'run_start' ORDER BY s.id LIMIT 1)) AS mode,
+	                `+runModeExpr+` AS mode,
 	                (SELECT coalesce((e.payload->>'source_run'),'') FROM events e
 	                  WHERE e.run = r.run AND e.kind = 'replay'
 	                  ORDER BY e.at DESC, e.id DESC LIMIT 1) AS source_run,
