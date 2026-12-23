@@ -168,29 +168,6 @@ func jsonable(value any) any {
 	return value
 }
 
-func marshalJSONColumn(value any, emptyFallback string) (string, error) {
-	if value == nil {
-		return emptyFallback, nil
-	}
-	encoded, err := json.Marshal(jsonable(value))
-	if err != nil {
-		return "", err
-	}
-	encodedText := string(encoded)
-	if encodedText == "null" {
-		return emptyFallback, nil
-	}
-	return encodedText, nil
-}
-
-func unmarshalJSONColumn(text string, target any) error {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return nil
-	}
-	return json.Unmarshal([]byte(trimmed), target)
-}
-
 func etagOf(body []byte) string {
 	sum := sha256.Sum256(body)
 	return `"` + hex.EncodeToString(sum[:8]) + `"`
@@ -198,75 +175,51 @@ func etagOf(body []byte) string {
 
 func writeProductDB(ctx context.Context, manifest ProductManifest) error {
 	now := float64(time.Now().UnixNano()) / 1e9
-	trackerJSON, err := marshalJSONColumn(manifest.Tracker, "{}")
-	if err != nil {
-		return err
+	type jsonField struct {
+		value any
+		empty string
 	}
-	reposJSON, err := marshalJSONColumn(manifest.Repos, "[]")
-	if err != nil {
-		return err
+	encodeFields := func(fields []jsonField) ([]string, error) {
+		encodedValues := make([]string, len(fields))
+		for idx, field := range fields {
+			if field.value == nil {
+				encodedValues[idx] = field.empty
+				continue
+			}
+			encoded, err := json.Marshal(jsonable(field.value))
+			if err != nil {
+				return nil, err
+			}
+			encodedText := string(encoded)
+			if encodedText == "null" {
+				encodedValues[idx] = field.empty
+			} else {
+				encodedValues[idx] = encodedText
+			}
+		}
+		return encodedValues, nil
 	}
-	branchVarsJSON, err := marshalJSONColumn(manifest.BranchVars, "{}")
-	if err != nil {
-		return err
-	}
-	fallbacksJSON, err := marshalJSONColumn(manifest.SourceFallbacks, "[]")
-	if err != nil {
-		return err
-	}
-	servicesJSON, err := marshalJSONColumn(manifest.Services, "[]")
-	if err != nil {
-		return err
-	}
-	suiteJSON, err := marshalJSONColumn(manifest.Suite, "{}")
-	if err != nil {
-		return err
-	}
-	synonymsJSON, err := marshalJSONColumn(manifest.Synonyms, "{}")
-	if err != nil {
-		return err
-	}
-	rulesJSON, err := marshalJSONColumn(manifest.Rules, "{}")
-	if err != nil {
-		return err
-	}
-	promptJSON, err := marshalJSONColumn(manifest.Prompt, "{}")
-	if err != nil {
-		return err
-	}
-	requiresFilesJSON, err := marshalJSONColumn(manifest.RequiresFiles, "[]")
-	if err != nil {
-		return err
-	}
-	externalHostsJSON, err := marshalJSONColumn(manifest.ExternalHosts, "[]")
-	if err != nil {
-		return err
-	}
-	credentialsJSON, err := marshalJSONColumn(manifest.Credentials, "{}")
-	if err != nil {
-		return err
-	}
-	checksJSON, err := marshalJSONColumn(manifest.Checks, "{}")
-	if err != nil {
-		return err
-	}
-	configFilesJSON, err := marshalJSONColumn(manifest.ConfigFiles, "[]")
-	if err != nil {
-		return err
-	}
-	requirementsJSON, err := marshalJSONColumn(manifest.Requirements, "{}")
-	if err != nil {
-		return err
-	}
-	backendFlagsJSON, err := marshalJSONColumn(manifest.BackendFlags, "{}")
-	if err != nil {
-		return err
-	}
-	settingsJSON, err := marshalJSONColumn(manifest.Settings, "{}")
-	if err != nil {
-		return err
-	}
-	extraJSON, err := marshalJSONColumn(manifest.Extra, "{}")
+
+	productJSON, err := encodeFields([]jsonField{
+		{manifest.Tracker, "{}"},
+		{manifest.Repos, "[]"},
+		{manifest.BranchVars, "{}"},
+		{manifest.SourceFallbacks, "[]"},
+		{manifest.Services, "[]"},
+		{manifest.Suite, "{}"},
+		{manifest.Synonyms, "{}"},
+		{manifest.Rules, "{}"},
+		{manifest.Prompt, "{}"},
+		{manifest.RequiresFiles, "[]"},
+		{manifest.ExternalHosts, "[]"},
+		{manifest.Credentials, "{}"},
+		{manifest.Checks, "{}"},
+		{manifest.ConfigFiles, "[]"},
+		{manifest.Requirements, "{}"},
+		{manifest.BackendFlags, "{}"},
+		{manifest.Settings, "{}"},
+		{manifest.Extra, "{}"},
+	})
 	if err != nil {
 		return err
 	}
@@ -312,10 +265,10 @@ func writeProductDB(ctx context.Context, manifest ProductManifest) error {
 			updated_at = excluded.updated_at,
 			active = 1`,
 		manifest.Name, manifest.Root, manifest.Customer, manifest.MapCheckout,
-		trackerJSON, reposJSON, branchVarsJSON, fallbacksJSON,
-		servicesJSON, suiteJSON, synonymsJSON, rulesJSON, promptJSON, requiresFilesJSON,
-		externalHostsJSON, credentialsJSON, checksJSON, configFilesJSON,
-		requirementsJSON, backendFlagsJSON, settingsJSON, extraJSON, now); err != nil {
+		productJSON[0], productJSON[1], productJSON[2], productJSON[3],
+		productJSON[4], productJSON[5], productJSON[6], productJSON[7], productJSON[8], productJSON[9],
+		productJSON[10], productJSON[11], productJSON[12], productJSON[13],
+		productJSON[14], productJSON[15], productJSON[16], productJSON[17], now); err != nil {
 		_ = txn.Rollback()
 		return err
 	}
@@ -325,32 +278,14 @@ func writeProductDB(ctx context.Context, manifest ProductManifest) error {
 		return err
 	}
 	for standName, standSpec := range manifest.Stands {
-		addrJSON, err := marshalJSONColumn(standSpec.Addresses, "{}")
-		if err != nil {
-			_ = txn.Rollback()
-			return err
-		}
-		disabledJSON, err := marshalJSONColumn(standSpec.Disabled, "[]")
-		if err != nil {
-			_ = txn.Rollback()
-			return err
-		}
-		standServicesJSON, err := marshalJSONColumn(standSpec.Services, "{}")
-		if err != nil {
-			_ = txn.Rollback()
-			return err
-		}
-		accessJSON, err := marshalJSONColumn(standSpec.Access, "{}")
-		if err != nil {
-			_ = txn.Rollback()
-			return err
-		}
-		sourcesJSON, err := marshalJSONColumn(standSpec.Sources, "{}")
-		if err != nil {
-			_ = txn.Rollback()
-			return err
-		}
-		standExtraJSON, err := marshalJSONColumn(standSpec.Extra, "{}")
+		standJSON, err := encodeFields([]jsonField{
+			{standSpec.Addresses, "{}"},
+			{standSpec.Disabled, "[]"},
+			{standSpec.Services, "{}"},
+			{standSpec.Access, "{}"},
+			{standSpec.Sources, "{}"},
+			{standSpec.Extra, "{}"},
+		})
 		if err != nil {
 			_ = txn.Rollback()
 			return err
@@ -358,8 +293,8 @@ func writeProductDB(ctx context.Context, manifest ProductManifest) error {
 		if _, err := txn.ExecContext(ctx, `
 			INSERT INTO product_stands (product_name, stand_name, addresses, deploy, disabled, services, access, sources, extra)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			manifest.Name, standName, addrJSON, standSpec.Deploy, disabledJSON,
-			standServicesJSON, accessJSON, sourcesJSON, standExtraJSON); err != nil {
+			manifest.Name, standName, standJSON[0], standSpec.Deploy, standJSON[1],
+			standJSON[2], standJSON[3], standJSON[4], standJSON[5]); err != nil {
 			_ = txn.Rollback()
 			return err
 		}
@@ -370,17 +305,11 @@ func writeProductDB(ctx context.Context, manifest ProductManifest) error {
 		return err
 	}
 	for position, pipelineSpec := range manifest.Pipelines {
-		keyJSON, err := marshalJSONColumn(pipelineSpec.Key, "[]")
-		if err != nil {
-			_ = txn.Rollback()
-			return err
-		}
-		hopsJSON, err := marshalJSONColumn(pipelineSpec.Hops, "[]")
-		if err != nil {
-			_ = txn.Rollback()
-			return err
-		}
-		pipelineExtraJSON, err := marshalJSONColumn(pipelineSpec.Extra, "{}")
+		pipelineJSON, err := encodeFields([]jsonField{
+			{pipelineSpec.Key, "[]"},
+			{pipelineSpec.Hops, "[]"},
+			{pipelineSpec.Extra, "{}"},
+		})
 		if err != nil {
 			_ = txn.Rollback()
 			return err
@@ -388,8 +317,8 @@ func writeProductDB(ctx context.Context, manifest ProductManifest) error {
 		if _, err := txn.ExecContext(ctx, `
 			INSERT INTO product_pipelines (product_name, pipeline_name, position, key_columns, window_column, hops, extra)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			manifest.Name, pipelineSpec.Name, int64(position), keyJSON,
-			pipelineSpec.WindowColumn, hopsJSON, pipelineExtraJSON); err != nil {
+			manifest.Name, pipelineSpec.Name, int64(position), pipelineJSON[0],
+			pipelineSpec.WindowColumn, pipelineJSON[1], pipelineJSON[2]); err != nil {
 			_ = txn.Rollback()
 			return err
 		}
@@ -428,8 +357,8 @@ func readProductDB(ctx context.Context, manifestName string) (ProductManifest, e
 		return ProductManifest{}, err
 	}
 	for _, column := range []struct {
-		raw    string
-		target any
+		jsonText string
+		target   any
 	}{
 		{trackerJSON, &manifest.Tracker},
 		{reposJSON, &manifest.Repos},
@@ -450,8 +379,10 @@ func readProductDB(ctx context.Context, manifestName string) (ProductManifest, e
 		{settingsJSON, &manifest.Settings},
 		{extraJSON, &manifest.Extra},
 	} {
-		if err := unmarshalJSONColumn(column.raw, column.target); err != nil {
-			return ProductManifest{}, err
+		if trimmed := strings.TrimSpace(column.jsonText); trimmed != "" {
+			if err := json.Unmarshal([]byte(trimmed), column.target); err != nil {
+				return ProductManifest{}, err
+			}
 		}
 	}
 
@@ -473,8 +404,8 @@ func readProductDB(ctx context.Context, manifestName string) (ProductManifest, e
 			return ProductManifest{}, err
 		}
 		for _, column := range []struct {
-			raw    string
-			target any
+			jsonText string
+			target   any
 		}{
 			{addrJSON, &standSpec.Addresses},
 			{disabledJSON, &standSpec.Disabled},
@@ -483,9 +414,11 @@ func readProductDB(ctx context.Context, manifestName string) (ProductManifest, e
 			{sourcesJSON, &standSpec.Sources},
 			{standExtraJSON, &standSpec.Extra},
 		} {
-			if err := unmarshalJSONColumn(column.raw, column.target); err != nil {
-				closeRows(standRows)
-				return ProductManifest{}, err
+			if trimmed := strings.TrimSpace(column.jsonText); trimmed != "" {
+				if err := json.Unmarshal([]byte(trimmed), column.target); err != nil {
+					closeRows(standRows)
+					return ProductManifest{}, err
+				}
 			}
 		}
 		stands[standName] = standSpec
@@ -516,16 +449,18 @@ func readProductDB(ctx context.Context, manifestName string) (ProductManifest, e
 			return ProductManifest{}, err
 		}
 		for _, column := range []struct {
-			raw    string
-			target any
+			jsonText string
+			target   any
 		}{
 			{keyJSON, &pipelineSpec.Key},
 			{hopsJSON, &pipelineSpec.Hops},
 			{pipelineExtraJSON, &pipelineSpec.Extra},
 		} {
-			if err := unmarshalJSONColumn(column.raw, column.target); err != nil {
-				closeRows(pipelineRows)
-				return ProductManifest{}, err
+			if trimmed := strings.TrimSpace(column.jsonText); trimmed != "" {
+				if err := json.Unmarshal([]byte(trimmed), column.target); err != nil {
+					closeRows(pipelineRows)
+					return ProductManifest{}, err
+				}
 			}
 		}
 		pipelines = append(pipelines, pipelineSpec)
