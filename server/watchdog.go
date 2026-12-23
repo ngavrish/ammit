@@ -2133,7 +2133,7 @@ func isActiveWatchdogFixRun(runID string) bool {
 	var mode string
 	var finished sql.NullFloat64
 	mu.Lock()
-	err := db.QueryRow(`SELECT coalesce(mode,''), finished FROM runs WHERE run=?`, runID).Scan(&mode, &finished)
+	err := db.QueryRow(`SELECT coalesce(`+runModeExpr+`, ''), r.finished FROM runs r WHERE r.run=?`, runID).Scan(&mode, &finished)
 	mu.Unlock()
 	return err == nil && mode == "watchdogfix" && !finished.Valid
 }

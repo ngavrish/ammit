@@ -18,6 +18,7 @@ step "python lint ratchet (ruff ALL + mypy strict)" "$PY" tools/py_lint.py
 step "no new comments" "$PY" tools/comment_lint.py
 step "names say what they hold, output is English" "$PY" tools/naming_lint.py --all
 step "no silent skips" "$PY" tools/silent_skip_lint.py
+step "no unit tests" bash -c 'bad=$(git ls-files "*_test.go" "test_*.py" "*_test.py"); [ -z "$bad" ] || { echo "$bad"; exit 1; }'
 
 if [ ${#failed[@]} -gt 0 ]; then
   echo "CI LINT RED: ${failed[*]}"
