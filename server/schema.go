@@ -83,7 +83,7 @@ func migrate() error {
 
 	if statestore.Embedded {
 		return statestore.Migrate(db.DB, compatSchema, schema, watchdogSchema, actionsSchema,
-			kbSchema, kbDocsSchema, searchSchema, strings.Join(columnAdds, ";\n"))
+			kbSchema, kbDocsSchema, productSchema, searchSchema, strings.Join(columnAdds, ";\n"))
 	}
 	ctx := context.Background()
 	conn, err := db.Conn(ctx)
@@ -103,6 +103,7 @@ func migrate() error {
 		{"ticket actions", actionsSchema},
 		{"knowledge base", kbSchema},
 		{"knowledge base documents", kbDocsSchema},
+		{"product manifests", productSchema},
 		{"search", searchSchema},
 	} {
 		if _, err := conn.ExecContext(ctx, ddl.sql); err != nil {

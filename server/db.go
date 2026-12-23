@@ -11,6 +11,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -420,4 +422,525 @@ func readOnly(ctx context.Context, q string, each func(*sql.Rows) error) error {
 		return err
 	}
 	return queried.Err()
+}
+
+type saveTarget struct {
+	table         string
+	conflictCols  []string
+	preStatements []sqlStatement
+}
+
+type sqlStatement struct {
+	sql  string
+	args []any
+}
+
+type dbColumn struct {
+	fieldIndex int
+	columnName string
+	jsonEmpty  string
+}
+
+type dbRelation struct {
+	fieldIndex   int
+	elemType     reflect.Type
+	isMap        bool
+	table        string
+	fkCol        string
+	refCol       string
+	conflictCols []string
+	mapKeyCol    string
+	indexCol     string
+	orderBy      string
+	replace      bool
+}
+
+func dbColumnsOf(structType reflect.Type) ([]dbColumn, error) {
+	if structType.Kind() != reflect.Struct {
+		return nil, fmt.Errorf("expected struct, got %s", structType.Kind())
+	}
+	columns := make([]dbColumn, 0, structType.NumField())
+	for fieldIdx := range structType.NumField() {
+		structField := structType.Field(fieldIdx)
+		tagValue := structField.Tag.Get("db")
+		if tagValue == "" || tagValue == "-" {
+			continue
+		}
+		tagParts := strings.Split(tagValue, ",")
+		columnName := strings.TrimSpace(tagParts[0])
+		if columnName == "" {
+			continue
+		}
+		jsonEmpty := ""
+		if len(tagParts) > 1 {
+			switch strings.TrimSpace(tagParts[1]) {
+			case "json":
+				jsonEmpty = "{}"
+			case "json_array":
+				jsonEmpty = "[]"
+			}
+		}
+		columns = append(columns, dbColumn{
+			fieldIndex: fieldIdx,
+			columnName: columnName,
+			jsonEmpty:  jsonEmpty,
+		})
+	}
+	return columns, nil
+}
+
+func findColumnField(columns []dbColumn, columnName string) (int, error) {
+	for _, column := range columns {
+		if column.columnName == columnName {
+			return column.fieldIndex, nil
+		}
+	}
+	return -1, fmt.Errorf("column %q not found in struct tags", columnName)
+}
+
+func dbRelationsOf(structType reflect.Type) ([]dbRelation, error) {
+	if structType.Kind() != reflect.Struct {
+		return nil, fmt.Errorf("expected struct, got %s", structType.Kind())
+	}
+	relations := make([]dbRelation, 0, 4)
+	for fieldIdx := range structType.NumField() {
+		structField := structType.Field(fieldIdx)
+		tagValue := structField.Tag.Get("db_rel")
+		if tagValue == "" {
+			continue
+		}
+		rel := dbRelation{fieldIndex: fieldIdx}
+		for _, rawClause := range strings.Split(tagValue, ",") {
+			tagClause := strings.TrimSpace(rawClause)
+			if tagClause == "" {
+				continue
+			}
+			relAttr, relValue, hasEq := strings.Cut(tagClause, "=")
+			relAttr = strings.TrimSpace(relAttr)
+			relValue = strings.TrimSpace(relValue)
+			switch relAttr {
+			case "table":
+				rel.table = relValue
+			case "fk":
+				rel.fkCol = relValue
+			case "ref":
+				rel.refCol = relValue
+			case "conflict":
+				if relValue != "" {
+					rel.conflictCols = strings.Split(relValue, "|")
+				}
+			case "map_key":
+				rel.mapKeyCol = relValue
+			case "index":
+				rel.indexCol = relValue
+			case "order":
+				rel.orderBy = relValue
+			case "replace":
+				rel.replace = !hasEq || relValue == "true" || relValue == "1"
+			}
+		}
+		if rel.table == "" {
+			return nil, fmt.Errorf("field %s db_rel tag missing table", structField.Name)
+		}
+		if rel.fkCol == "" || rel.refCol == "" {
+			return nil, fmt.Errorf("field %s db_rel tag requires fk and ref", structField.Name)
+		}
+		switch structField.Type.Kind() {
+		case reflect.Slice:
+			rel.elemType = structField.Type.Elem()
+		case reflect.Map:
+			if structField.Type.Key().Kind() != reflect.String {
+				return nil, fmt.Errorf("field %s db_rel map key must be string", structField.Name)
+			}
+			if rel.mapKeyCol == "" {
+				return nil, fmt.Errorf("field %s db_rel map tag missing map_key", structField.Name)
+			}
+			rel.isMap = true
+			rel.elemType = structField.Type.Elem()
+		default:
+			return nil, fmt.Errorf("field %s db_rel must be slice or map", structField.Name)
+		}
+		relations = append(relations, rel)
+	}
+	return relations, nil
+}
+
+func setIntValue(fieldVal reflect.Value, val int64) {
+	if fieldVal.CanInt() {
+		fieldVal.SetInt(val)
+	}
+}
+
+func encodeRowValues(rowValue reflect.Value, columns []dbColumn) ([]any, error) {
+	encodedValues := make([]any, 0, len(columns))
+	for _, column := range columns {
+		fieldValue := rowValue.Field(column.fieldIndex).Interface()
+		if column.jsonEmpty == "" {
+			encodedValues = append(encodedValues, fieldValue)
+			continue
+		}
+		if rowValue.Field(column.fieldIndex).IsNil() {
+			encodedValues = append(encodedValues, column.jsonEmpty)
+			continue
+		}
+		encoded, err := json.Marshal(jsonable(fieldValue))
+		if err != nil {
+			return nil, err
+		}
+		encodedText := string(encoded)
+		if encodedText == "null" {
+			encodedValues = append(encodedValues, column.jsonEmpty)
+		} else {
+			encodedValues = append(encodedValues, encodedText)
+		}
+	}
+	return encodedValues, nil
+}
+
+func buildUpsertSQL(tableName string, columns []dbColumn, conflictCols []string) string {
+	var builder strings.Builder
+	builder.WriteString("INSERT INTO ")
+	builder.WriteString(tableName)
+	builder.WriteString(" (")
+	for colIdx, column := range columns {
+		if colIdx > 0 {
+			builder.WriteString(", ")
+		}
+		builder.WriteString(column.columnName)
+	}
+	builder.WriteString(") VALUES (")
+	for colIdx := range columns {
+		if colIdx > 0 {
+			builder.WriteString(", ")
+		}
+		builder.WriteByte('?')
+	}
+	builder.WriteByte(')')
+	if len(conflictCols) > 0 {
+		conflictSet := make(map[string]bool, len(conflictCols))
+		for _, conflictCol := range conflictCols {
+			conflictSet[conflictCol] = true
+		}
+		builder.WriteString(" ON CONFLICT (")
+		builder.WriteString(strings.Join(conflictCols, ", "))
+		builder.WriteString(")")
+		var updateBuilder strings.Builder
+		updatedCount := 0
+		for _, column := range columns {
+			if conflictSet[column.columnName] {
+				continue
+			}
+			if updatedCount > 0 {
+				updateBuilder.WriteString(", ")
+			}
+			updateBuilder.WriteString(column.columnName)
+			updateBuilder.WriteString(" = excluded.")
+			updateBuilder.WriteString(column.columnName)
+			updatedCount++
+		}
+		if updatedCount == 0 {
+			builder.WriteString(" DO NOTHING")
+		} else {
+			builder.WriteString(" DO UPDATE SET ")
+			builder.WriteString(updateBuilder.String())
+		}
+	}
+	return builder.String()
+}
+
+func saveObject(ctx context.Context, target saveTarget, obj any) error {
+	mu.Lock()
+	defer mu.Unlock()
+	txn, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := writeObjectTx(ctx, txn, target, obj); err != nil {
+		_ = txn.Rollback()
+		return err
+	}
+	return txn.Commit()
+}
+
+func writeObjectTx(ctx context.Context, txn *Tx, target saveTarget, obj any) error {
+	for _, statement := range target.preStatements {
+		if _, err := txn.ExecContext(ctx, statement.sql, statement.args...); err != nil {
+			return err
+		}
+	}
+	if obj == nil {
+		return errors.New("saveObject received nil object")
+	}
+	rowsVal := reflect.ValueOf(obj)
+	for rowsVal.Kind() == reflect.Pointer {
+		if rowsVal.IsNil() {
+			return errors.New("saveObject received nil pointer")
+		}
+		rowsVal = rowsVal.Elem()
+	}
+	var sliceVal reflect.Value
+	if rowsVal.Kind() == reflect.Slice {
+		sliceVal = rowsVal
+	} else {
+		sliceVal = reflect.MakeSlice(reflect.SliceOf(rowsVal.Type()), 1, 1)
+		sliceVal.Index(0).Set(rowsVal)
+	}
+	if sliceVal.Len() == 0 {
+		return nil
+	}
+	elemType := sliceVal.Type().Elem()
+	columns, err := dbColumnsOf(elemType)
+	if err != nil {
+		return err
+	}
+	relations, err := dbRelationsOf(elemType)
+	if err != nil {
+		return err
+	}
+	upsertSQL := buildUpsertSQL(target.table, columns, target.conflictCols)
+	for rowIdx := range sliceVal.Len() {
+		rowVal := sliceVal.Index(rowIdx)
+		rowArgs, err := encodeRowValues(rowVal, columns)
+		if err != nil {
+			return err
+		}
+		if _, err := txn.ExecContext(ctx, upsertSQL, rowArgs...); err != nil {
+			return err
+		}
+		for _, rel := range relations {
+			if err := writeRelationTx(ctx, txn, rowVal, columns, rel); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func writeRelationTx(ctx context.Context, txn *Tx, parentRow reflect.Value, parentCols []dbColumn, rel dbRelation) error {
+	refFieldIdx, err := findColumnField(parentCols, rel.refCol)
+	if err != nil {
+		return err
+	}
+	refVal := parentRow.Field(refFieldIdx)
+	childCols, err := dbColumnsOf(rel.elemType)
+	if err != nil {
+		return err
+	}
+	fkFieldIdx, err := findColumnField(childCols, rel.fkCol)
+	if err != nil {
+		return err
+	}
+	indexFieldIdx := -1
+	if rel.indexCol != "" {
+		indexFieldIdx, err = findColumnField(childCols, rel.indexCol)
+		if err != nil {
+			return err
+		}
+	}
+	mapKeyFieldIdx := -1
+	if rel.isMap {
+		mapKeyFieldIdx, err = findColumnField(childCols, rel.mapKeyCol)
+		if err != nil {
+			return err
+		}
+	}
+
+	relVal := parentRow.Field(rel.fieldIndex)
+	rowCount := relVal.Len()
+	childRows := reflect.MakeSlice(reflect.SliceOf(rel.elemType), rowCount, rowCount)
+	var keys []string
+	if rel.isMap {
+		keys = make([]string, 0, rowCount)
+		for _, keyVal := range relVal.MapKeys() {
+			keys = append(keys, keyVal.String())
+		}
+		sort.Strings(keys)
+	}
+	for idx := range rowCount {
+		elemCopy := reflect.New(rel.elemType).Elem()
+		if rel.isMap {
+			keyText := keys[idx]
+			elemCopy.Set(relVal.MapIndex(reflect.ValueOf(keyText)))
+			elemCopy.Field(mapKeyFieldIdx).SetString(keyText)
+		} else {
+			elemCopy.Set(relVal.Index(idx))
+		}
+		fkField := elemCopy.Field(fkFieldIdx)
+		if !refVal.Type().AssignableTo(fkField.Type()) {
+			return fmt.Errorf("relation %s fk %s type %s incompatible with ref %s", rel.table, rel.fkCol, fkField.Type(), refVal.Type())
+		}
+		fkField.Set(refVal)
+		if indexFieldIdx >= 0 {
+			setIntValue(elemCopy.Field(indexFieldIdx), int64(idx))
+		}
+		childRows.Index(idx).Set(elemCopy)
+	}
+
+	var preStatements []sqlStatement
+	if rel.replace && rel.fkCol != "" {
+		var delBuilder strings.Builder
+		delBuilder.WriteString("DELETE FROM ")
+		delBuilder.WriteString(rel.table)
+		delBuilder.WriteString(" WHERE ")
+		delBuilder.WriteString(rel.fkCol)
+		delBuilder.WriteString(" = ?")
+		preStatements = []sqlStatement{{sql: delBuilder.String(), args: []any{refVal.Interface()}}}
+	}
+	return writeObjectTx(ctx, txn, saveTarget{
+		table:         rel.table,
+		conflictCols:  rel.conflictCols,
+		preStatements: preStatements,
+	}, childRows.Interface())
+}
+
+func loadObjects(ctx context.Context, tableName, whereClause string, args []any, orderBy string, dest any) error {
+	destPtr := reflect.ValueOf(dest)
+	if destPtr.Kind() != reflect.Pointer || destPtr.IsNil() {
+		return errors.New("loadObjects destination must be a non-nil pointer")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return loadObjectsLocked(ctx, tableName, whereClause, args, orderBy, destPtr.Elem())
+}
+
+func queryTableRows(ctx context.Context, tableName, whereClause string, args []any, orderBy string, elemType reflect.Type, columns []dbColumn, limitOne bool) (reflect.Value, error) {
+	var builder strings.Builder
+	builder.WriteString("SELECT ")
+	for colIdx, column := range columns {
+		if colIdx > 0 {
+			builder.WriteString(", ")
+		}
+		builder.WriteString(column.columnName)
+	}
+	builder.WriteString(" FROM ")
+	builder.WriteString(tableName)
+	if whereClause != "" {
+		builder.WriteString(" WHERE ")
+		builder.WriteString(whereClause)
+	}
+	if orderBy != "" {
+		builder.WriteString(" ORDER BY ")
+		builder.WriteString(orderBy)
+	}
+	if limitOne {
+		builder.WriteString(" LIMIT 1")
+	}
+
+	queried, err := db.QueryContext(ctx, builder.String(), args...)
+	if err != nil {
+		return reflect.Value{}, err
+	}
+	defer func() { _ = queried.Close() }()
+
+	loadedRows := reflect.MakeSlice(reflect.SliceOf(elemType), 0, 4)
+	for queried.Next() {
+		elemPtr := reflect.New(elemType)
+		elemStruct := elemPtr.Elem()
+		jsonTexts := make([]string, len(columns))
+		scanTargets := make([]any, len(columns))
+		for colIdx, column := range columns {
+			if column.jsonEmpty != "" {
+				scanTargets[colIdx] = &jsonTexts[colIdx]
+			} else {
+				scanTargets[colIdx] = elemStruct.Field(column.fieldIndex).Addr().Interface()
+			}
+		}
+		if err := queried.Scan(scanTargets...); err != nil {
+			return reflect.Value{}, err
+		}
+		for colIdx, column := range columns {
+			if column.jsonEmpty == "" {
+				continue
+			}
+			trimmed := strings.TrimSpace(jsonTexts[colIdx])
+			if trimmed == "" {
+				continue
+			}
+			if err := json.Unmarshal([]byte(trimmed), elemStruct.Field(column.fieldIndex).Addr().Interface()); err != nil {
+				return reflect.Value{}, err
+			}
+		}
+		loadedRows = reflect.Append(loadedRows, elemStruct)
+		if limitOne {
+			break
+		}
+	}
+	if err := queried.Err(); err != nil {
+		return reflect.Value{}, err
+	}
+	return loadedRows, nil
+}
+
+func loadObjectsLocked(ctx context.Context, tableName, whereClause string, args []any, orderBy string, destVal reflect.Value) error {
+	isSlice := destVal.Kind() == reflect.Slice
+	elemType := destVal.Type()
+	if isSlice {
+		elemType = elemType.Elem()
+	}
+	columns, err := dbColumnsOf(elemType)
+	if err != nil {
+		return err
+	}
+	relations, err := dbRelationsOf(elemType)
+	if err != nil {
+		return err
+	}
+	loadedRows, err := queryTableRows(ctx, tableName, whereClause, args, orderBy, elemType, columns, !isSlice)
+	if err != nil {
+		return err
+	}
+	for rowIdx := range loadedRows.Len() {
+		if err := loadRowRelationsLocked(ctx, loadedRows.Index(rowIdx), columns, relations); err != nil {
+			return err
+		}
+	}
+	if !isSlice {
+		if loadedRows.Len() == 0 {
+			return sql.ErrNoRows
+		}
+		destVal.Set(loadedRows.Index(0))
+		return nil
+	}
+	destVal.Set(loadedRows)
+	return nil
+}
+
+func loadRowRelationsLocked(ctx context.Context, rowVal reflect.Value, parentCols []dbColumn, relations []dbRelation) error {
+	for _, rel := range relations {
+		refFieldIdx, err := findColumnField(parentCols, rel.refCol)
+		if err != nil {
+			return err
+		}
+		refVal := rowVal.Field(refFieldIdx).Interface()
+		childSlicePtr := reflect.New(reflect.SliceOf(rel.elemType))
+		var whereBuilder strings.Builder
+		whereBuilder.WriteString(rel.fkCol)
+		whereBuilder.WriteString(" = ?")
+		if err := loadObjectsLocked(ctx, rel.table, whereBuilder.String(), []any{refVal}, rel.orderBy, childSlicePtr.Elem()); err != nil {
+			return err
+		}
+		childSlice := childSlicePtr.Elem()
+		if !rel.isMap {
+			rowVal.Field(rel.fieldIndex).Set(childSlice)
+			continue
+		}
+		if childSlice.Len() == 0 {
+			continue
+		}
+		childCols, err := dbColumnsOf(rel.elemType)
+		if err != nil {
+			return err
+		}
+		mapKeyFieldIdx, err := findColumnField(childCols, rel.mapKeyCol)
+		if err != nil {
+			return err
+		}
+		relMap := reflect.MakeMapWithSize(rowVal.Field(rel.fieldIndex).Type(), childSlice.Len())
+		for childIdx := range childSlice.Len() {
+			childElem := childSlice.Index(childIdx)
+			relMap.SetMapIndex(childElem.Field(mapKeyFieldIdx), childElem)
+		}
+		rowVal.Field(rel.fieldIndex).Set(relMap)
+	}
+	return nil
 }
