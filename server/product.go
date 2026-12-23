@@ -328,10 +328,13 @@ func serveProduct(mux *http.ServeMux) {
 			fixRun = strings.TrimSpace(r.Header.Get("X-Ammit-Run"))
 		}
 		if fixRun != "" && isActiveWatchdogFixRun(fixRun) {
-			if recErr := recordWatchdogFix(fixRun, "manifest",
-				fmt.Sprintf("PUT /product.yml (%s, %d bytes)", parsedManifest.Name, len(posted))); recErr != nil {
-				log.Printf("ammit: record watchdog manifest fix for %s: %v", fixRun, recErr)
-			}
+			store(event{
+				"kind":   "watchdog_fix",
+				"run":    fixRun,
+				"agent":  "ammit",
+				"target": "manifest",
+				"detail": fmt.Sprintf("PUT /product.yml (%s, %d bytes)", parsedManifest.Name, len(posted)),
+			})
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})

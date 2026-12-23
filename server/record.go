@@ -60,7 +60,8 @@ var perKind = map[string][]string{
 
 	"replay": {"from_phase", "source_run"},
 
-	"watchdog": {"state", "cause", "cycle", "cap", "pr", "text"},
+	"watchdog":     {"state", "cause", "cycle", "cap", "pr", "text"},
+	"watchdog_fix": {"target", "detail"},
 
 	"progress": {"text"},
 }

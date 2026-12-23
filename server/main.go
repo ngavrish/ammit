@@ -670,6 +670,10 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "kind is required"})
 			return
 		}
+		if e.s("kind") == "watchdog_fix" && !isActiveWatchdogFixRun(e.s("run")) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "run is not an active watchdogfix run"})
+			return
+		}
 
 		kept, dropped := recordOf(e)
 		store(kept)
@@ -975,44 +979,6 @@ func main() {
 
 	mux.HandleFunc("GET /watchdog", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, watchdogState(r.URL.Query().Get("run")))
-	})
-	mux.HandleFunc("GET /watchdog/fix", func(replyWriter http.ResponseWriter, httpReq *http.Request) {
-		runID := strings.TrimSpace(httpReq.URL.Query().Get("run"))
-		if runID == "" {
-			writeJSON(replyWriter, http.StatusBadRequest, map[string]string{"error": "run is required"})
-			return
-		}
-		writeJSON(replyWriter, http.StatusOK, map[string]any{
-			"run":   runID,
-			"fixes": wdFixesForRun(runID),
-		})
-	})
-	mux.HandleFunc("POST /watchdog/fix", func(replyWriter http.ResponseWriter, httpReq *http.Request) {
-		var payload struct {
-			Run    string `json:"run"`
-			Kind   string `json:"kind"`
-			Detail string `json:"detail"`
-		}
-		if err := json.NewDecoder(httpReq.Body).Decode(&payload); err != nil {
-			writeJSON(replyWriter, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
-			return
-		}
-		payload.Run = strings.TrimSpace(payload.Run)
-		payload.Kind = strings.TrimSpace(payload.Kind)
-		payload.Detail = strings.TrimSpace(payload.Detail)
-		if payload.Run == "" || payload.Kind == "" {
-			writeJSON(replyWriter, http.StatusBadRequest, map[string]string{"error": "run and kind are required"})
-			return
-		}
-		if !isActiveWatchdogFixRun(payload.Run) {
-			writeJSON(replyWriter, http.StatusForbidden, map[string]string{"error": "run is not an active watchdogfix run"})
-			return
-		}
-		if err := recordWatchdogFix(payload.Run, payload.Kind, payload.Detail); err != nil {
-			writeJSON(replyWriter, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		writeJSON(replyWriter, http.StatusOK, map[string]any{"ok": true, "run": payload.Run, "kind": payload.Kind})
 	})
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "db": dbLabel(dsn)})
