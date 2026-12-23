@@ -405,3 +405,11 @@ settings:
 		t.Fatalf("named GET /product = %d %+v, want first-prod", recNamed.Code, namedPayload)
 	}
 }
+
+func TestBuildUpsertSQLAllConflictColumns(t *testing.T) {
+	columns := []dbColumn{{columnName: "product_name"}, {columnName: "stand_name"}}
+	generatedSQL := buildUpsertSQL("product_stands", columns, []string{"product_name", "stand_name"})
+	if !strings.HasSuffix(generatedSQL, "ON CONFLICT (product_name, stand_name) DO NOTHING") {
+		t.Fatalf("generatedSQL = %q, want DO NOTHING", generatedSQL)
+	}
+}

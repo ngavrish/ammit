@@ -527,19 +527,26 @@ func buildUpsertSQL(tableName string, columns []dbColumn, conflictCols []string)
 		}
 		builder.WriteString(" ON CONFLICT (")
 		builder.WriteString(strings.Join(conflictCols, ", "))
-		builder.WriteString(") DO UPDATE SET ")
+		builder.WriteString(")")
+		var updateBuilder strings.Builder
 		updatedCount := 0
 		for _, column := range columns {
 			if conflictSet[column.columnName] {
 				continue
 			}
 			if updatedCount > 0 {
-				builder.WriteString(", ")
+				updateBuilder.WriteString(", ")
 			}
-			builder.WriteString(column.columnName)
-			builder.WriteString(" = excluded.")
-			builder.WriteString(column.columnName)
+			updateBuilder.WriteString(column.columnName)
+			updateBuilder.WriteString(" = excluded.")
+			updateBuilder.WriteString(column.columnName)
 			updatedCount++
+		}
+		if updatedCount == 0 {
+			builder.WriteString(" DO NOTHING")
+		} else {
+			builder.WriteString(" DO UPDATE SET ")
+			builder.WriteString(updateBuilder.String())
 		}
 	}
 	return builder.String()
