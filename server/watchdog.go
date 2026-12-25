@@ -491,7 +491,7 @@ func classifyDrop(f *runFacts, conf Config) (*dropFact, string) {
 }
 
 var dataGapsSummary = regexp.MustCompile(
-	`^\s*\d+/\d+ scenarios passed((, \d+ (unverified|no data on the stand))+); no bug drafts\.?\s*$`)
+	`^\s*\d+/\d+ scenarios passed((, \d+ (unverified|no data on the stand|DATA NOT FOUND))+); no bug drafts\.?\s*$`)
 
 func dataGapsOnly(summary string) bool {
 	return dataGapsSummary.MatchString(summary)
