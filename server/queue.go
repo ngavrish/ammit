@@ -173,6 +173,13 @@ func pumpQueueSkipping(conf Config, held map[string]bool) error {
 				break
 			}
 		}
+		if stand != "" && strings.Contains(queued.payload, `"rerun":"resume"`) {
+			if why := mergedFixNotLive(queued.name, conf); why != "" {
+				noteSkip("sayHeldForFix", sayHeldForFix(queued.id, queued.name, why))
+				stand = ""
+				continue
+			}
+		}
 		if stand != "" {
 			id, name, payload = queued.id, queued.name, queued.payload
 			break
@@ -337,13 +344,31 @@ func fixNotOnStand(ticket string) string {
 	return fmt.Sprintf("fix action %d (watchdog cycle %d) is %s: its fix is not on the stand yet", action, cycle, state)
 }
 
-var heldForFixSaid = map[int64]bool{}
+func mergedFixNotLive(ticket string, conf Config) string {
+	merged := wdCycles(`merged_at IS NOT NULL AND root = (SELECT root FROM watchdog_drops
+	                     WHERE name=? ORDER BY at DESC LIMIT 1)`, ticket)
+	if len(merged) == 0 {
+		return ""
+	}
+	last := merged[len(merged)-1]
+	if why := chainNotLive(last, conf); why != "" {
+		return fmt.Sprintf("a merged fix of its watchdog chain (up to cycle %d) is not live: %s", last.cycle, why)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if deployClear, _ := lastDeployClear(); !deployClear || leaseHeld("deploy") {
+		return "a deploy began while its watchdog chain was checked"
+	}
+	return ""
+}
+
+var heldForFixSaid = map[int64]string{}
 
 func sayHeldForFix(id int64, name, why string) error {
-	if heldForFixSaid[id] {
+	if heldForFixSaid[id] == why {
 		return skipped("this row's wait was already said")
 	}
-	heldForFixSaid[id] = true
+	heldForFixSaid[id] = why
 	log.Printf("ammit: queue row %d (%s) waits: %s", id, name, why)
 	return nil
 }
