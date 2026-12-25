@@ -160,7 +160,9 @@ The watchdog keeps its own state in three tables, `watchdog_drops` (one row per
 dropped run: its chain, the phase a resume starts from, the cause and the
 evidence lines), `watchdog_cycles` (one row per fix/merge/deploy/resume cycle)
 and `watchdog_meta`. They are written by this service only, and `GET
-/watchdog` serves them.
+/watchdog` serves them. A cycle asks for no merge while its fix run is still
+running, up to `timeouts.watchdog_fix`: a fix in two repositories opens its PRs
+one after the other, and they are merged together.
 
 Who has a ticket is `ticket_actions`: one row per action on a ticket - `kind`
 `resume` (a queued resume: the keeper's, the watchdog's fresh budget, a
