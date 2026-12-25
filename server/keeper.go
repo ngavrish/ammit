@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -105,6 +104,9 @@ func keepOne(ticket string, conf Config) error {
 	if handToFixer(ticket, facts, phase, conf) {
 		return skipped("the watchdog fix takes the ticket over; it says so itself")
 	}
+	if haltUnresumableReportRules(ticket, facts, phase, conf) {
+		return skipped("reportrules ended BLOCKED; resuming from reportrules is halted for a person")
+	}
 	payloadMap := map[string]any{"key": ticket, "rerun": "resume", "source_run": run}
 	if facts.mode != "" {
 		payloadMap["mode"] = facts.mode
@@ -134,11 +136,48 @@ func keepOne(ticket string, conf Config) error {
 	return nil
 }
 
-var blockedNoise = regexp.MustCompile(`\b[0-9a-f]{8,}\b|[0-9]+(\.[0-9]+)?`)
-
 func blockedKey(summary, phase string) string {
-	normalized := blockedNoise.ReplaceAllString(strings.ToLower(summary), "#")
+	normalized := evidenceNoise.ReplaceAllString(strings.ToLower(summary), "#")
 	return strings.Join(strings.Fields(normalized), " ") + " @ " + orDash(phase)
+}
+
+func haltUnresumableReportRules(ticket string, facts *runFacts, phase string, conf Config) bool {
+	if facts.verdict != "BLOCKED" || phase != "reportrules" || !facts.runEnd {
+		return false
+	}
+	reportRecord := facts.rec["reportrules"]
+	if reportRecord == nil || (reportRecord.verdict() != "red" && reportRecord.verdict() != "blocked") {
+		return false
+	}
+	if _, halted := wdMeta("halted:" + facts.run); halted {
+		return true
+	}
+	drop, _ := classifyDrop(facts, conf)
+	if drop != nil && !networkRefused(drop) {
+		root, _ := rootOf(facts.run)
+		limit, capped := watchdogCap(conf)
+		if capped && conf.str("watchdog", "fix_mode", "watchdogfix") != "off" && float64(spentCycles(root)) < limit {
+			wdSetMeta("escalated:"+facts.run, wdNow())
+			drop.evidence = append(drop.evidence,
+				"keeper refused a bare reportrules resume for "+facts.run+" and opened a watchdog fix instead")
+			recordDrop(drop, root)
+			judge("run", facts.run, ticket, "keeper.escalate", 1, 1, "watchdog", phase)
+			escalatedMessage := fmt.Sprintf("keeper: %s ended BLOCKED at reportrules (%s); handed to watchdog instead of resuming from reportrules",
+				ticket, shortRun(facts.run))
+			store(event{"kind": "keeper", "run": facts.run, "text": escalatedMessage})
+			log.Printf("ammit: %s", escalatedMessage)
+			startCycle(drop, root, conf, limit)
+			return true
+		}
+	}
+	wdSetMeta("halted:"+facts.run, wdNow())
+	haltMessage := fmt.Sprintf("keeper: %s ended BLOCKED at reportrules (%s); resuming from reportrules cannot recover upstream failures without a fix - left for a person",
+		ticket, shortRun(facts.run))
+	judge("run", facts.run, ticket, "keeper.halt", 1, 1, "notify",
+		notifyCycle(conf, facts.run, ticket, "REPORT-BLOCKED", haltMessage))
+	store(event{"kind": "keeper", "run": facts.run, "text": haltMessage})
+	log.Printf("ammit: %s", haltMessage)
+	return true
 }
 
 func handToFixer(ticket string, f *runFacts, phase string, conf Config) bool {

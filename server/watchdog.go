@@ -1054,17 +1054,23 @@ func startCycle(d *dropFact, root string, conf Config, limit float64) {
 	}
 	spent := spentCycles(root)
 	if limit > 0 && float64(spent) >= limit {
+		wdSetMeta("halted:"+d.run, wdNow())
 		if _, noted := wdMeta("exhausted:" + root); !noted {
 			wdSetMeta("exhausted:"+root, wdNow())
-			why := fmt.Sprintf("watchdog cycle limit reached (%d/%.0f)", spent, limit)
-			wdSay(d.run, d.phase, wdExhausted, d.cause, spent, limit, nil, why)
-			ctx := map[string]string{"run": d.run, "name": d.name, "verdict": "WATCHDOG-EXHAUSTED", "summary": why}
-			for field, fieldValue := range contextOf(conf, d.run) {
-				if ctx[field] == "" {
-					ctx[field] = fieldValue
-				}
+			exhaustedMessage := fmt.Sprintf("watchdog cycle limit reached (%d/%.0f)", spent, limit)
+			wdSay(d.run, d.phase, wdExhausted, d.cause, spent, limit, nil, exhaustedMessage)
+			judge("run", d.run, d.name, "watchdog.exhausted", limit, float64(spent), "notify",
+				notifyCycle(conf, d.run, d.name, "WATCHDOG-EXHAUSTED", exhaustedMessage))
+		} else {
+			causeMetaKey := "exhausted_cause:" + root + ":" + d.phase + ":" + d.cause
+			if _, causeNoted := wdMeta(causeMetaKey); !causeNoted {
+				wdSetMeta(causeMetaKey, wdNow())
+				phaseExhaustedMessage := fmt.Sprintf("watchdog cycle limit already reached (%d/%.0f on chain %s); %s blocked at %s (%s) - left for a person",
+					spent, limit, shortRun(root), shortRun(d.run), orDash(d.phase), d.cause)
+				wdSay(d.run, d.phase, wdExhausted, d.cause, spent, limit, nil, phaseExhaustedMessage)
+				judge("run", d.run, d.name, "watchdog.exhausted", limit, float64(spent), "notify",
+					notifyCycle(conf, d.run, d.name, "WATCHDOG-EXHAUSTED", phaseExhaustedMessage))
 			}
-			judge("run", d.run, d.name, "watchdog.exhausted", limit, float64(spent), "notify", act("notify", conf, ctx))
 		}
 		return
 	}
