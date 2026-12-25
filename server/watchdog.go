@@ -1510,6 +1510,34 @@ func liveCarries(prs []prView, conf Config) string {
 	return ""
 }
 
+func chainNotLive(c wdCycle, conf Config) string {
+	for _, cycle := range wdCycles(`root=? AND cycle <= ? AND merged_at IS NOT NULL`, c.root, c.cycle) {
+		prs, err := prsOn(cycle.branch, conf)
+		if err != nil {
+			return "the PRs on " + cycle.branch + " could not be read: " + err.Error()
+		}
+		merged := make([]prView, 0, len(prs))
+		for _, pullRequest := range prs {
+			if strings.ToUpper(pullRequest.State) == "MERGED" {
+				merged = append(merged, pullRequest)
+			}
+		}
+		if why := liveCarries(merged, conf); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+func sayLiveWait(c wdCycle, drop *dropFact, limit float64, note string) {
+	waitKey := fmt.Sprintf("live_wait:%d", c.id)
+	if _, waitNoted := wdMeta(waitKey); !waitNoted {
+		wdSetMeta(waitKey, wdNow())
+		wdSay(c.run, drop.phase, wdDeploying, drop.cause, c.cycle, limit, c.prs, note)
+		judge("run", c.run, drop.name, "watchdog.live_wait", limit, float64(c.cycle), "wait", note)
+	}
+}
+
 const ciRequired = false
 
 func neverRan(started, completed string) bool {
@@ -1893,18 +1921,12 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 					return skipped("no action holds the cycle: nothing to resume under")
 				}
 
-				if why := liveCarries(prs, conf); why != "" {
-					waitKey := fmt.Sprintf("live_wait:%d", c.id)
-					if _, waitNoted := wdMeta(waitKey); !waitNoted {
-						wdSetMeta(waitKey, wdNow())
-						note := "no deploy reported success within timeouts.watchdog_deploy" +
-							deploysSaid(c.mergedAt.Float64) + "; the fix changes only paths the stack " +
-							"reads live (watchdog.live_paths), but the live tree does not carry it yet (" +
-							why + "), so this cycle waits for it - no resume onto a tree without the fix, " +
-							"no next cycle and no fix run meanwhile"
-						wdSay(c.run, drop.phase, wdDeploying, drop.cause, c.cycle, limit, c.prs, note)
-						judge("run", c.run, drop.name, "watchdog.live_wait", limit, float64(c.cycle), "wait", note)
-					}
+				if why := chainNotLive(c, conf); why != "" {
+					sayLiveWait(c, drop, limit, "no deploy reported success within timeouts.watchdog_deploy"+
+						deploysSaid(c.mergedAt.Float64)+"; the fix changes only paths the stack "+
+						"reads live (watchdog.live_paths), but the live tree does not carry it yet ("+
+						why+"), so this cycle waits for it - no resume onto a tree without the fix, "+
+						"no next cycle and no fix run meanwhile")
 					return nil
 				}
 				if !resumeCycleNow(own, c, drop, conf, limit, fmt.Sprintf(
@@ -1934,6 +1956,14 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 			wdMove(c.id, wdResumed, "deployed_at=?, resumed_run=?", deployedAt, run)
 			wdSay(c.run, drop.phase, wdResumed, drop.cause, c.cycle, limit, c.prs,
 				"deployed; the resume is already running as "+run+", not queued again")
+			return nil
+		}
+		if why := chainNotLive(c, conf); why != "" {
+			sayLiveWait(c, drop, limit, "a deploy reported success at "+
+				time.Unix(int64(deployedAt), 0).UTC().Format(time.RFC3339)+
+				", but the worker's live tree does not carry the chain's fixes yet ("+why+
+				"), so this cycle waits for it - no resume onto a tree without the fix, "+
+				"no next cycle and no fix run meanwhile")
 			return nil
 		}
 		if drop.phase == "" {
