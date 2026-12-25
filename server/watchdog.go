@@ -1813,6 +1813,9 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 			}
 			return nil
 		}
+		if fixStillOpening(c, conf) {
+			return skipped("the fix run is still running and may open another PR on " + c.branch)
+		}
 		mergeReplies := []string{}
 		manualMerge := mergeManual("", conf.str("commands", "watchdog_merge", ""))
 		for _, pullRequest := range prs {
@@ -2081,6 +2084,14 @@ func fixEnded(c wdCycle) (bool, string) {
 	settleScan(db.QueryRow(`SELECT q.run, r.finished FROM queue q LEFT JOIN runs r ON r.run = q.run
 	             WHERE q.id=?`, c.fixQueue.Int64).Scan(&run, &finished))
 	return finished.Valid, run.String
+}
+
+func fixStillOpening(c wdCycle, conf Config) bool {
+	if !c.fixQueue.Valid || over(c, conf, "watchdog_fix", c.started) {
+		return false
+	}
+	ended, _ := fixEnded(c)
+	return !ended
 }
 
 func fixWithdrawn(c wdCycle) (bool, string) {
