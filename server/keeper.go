@@ -156,7 +156,7 @@ func haltUnresumableReportRules(ticket string, facts *runFacts, phase string, co
 	if drop != nil && !networkRefused(drop) {
 		root, _ := rootOf(facts.run)
 		limit, capped := watchdogCap(conf)
-		if capped && conf.str("watchdog", "fix_mode", "watchdogfix") != "off" && float64(spentCycles(root)) < limit {
+		if capped && conf.str("watchdog", "fix_mode", "watchdogfix") != "off" && float64(spentCycles(root, drop.phase)) < limit {
 			wdSetMeta("escalated:"+facts.run, wdNow())
 			drop.evidence = append(drop.evidence,
 				"keeper refused a bare reportrules resume for "+facts.run+" and opened a watchdog fix instead")

@@ -817,13 +817,27 @@ func wdMove(id int64, state, set string, args ...any) {
 	}
 }
 
-func spentCycles(root string) int {
+func spentCycles(root, phase string) int {
 	mu.Lock()
 	defer mu.Unlock()
-	var n int
-	settleScan(db.QueryRow(`SELECT count(*) FROM watchdog_cycles WHERE root=? AND state<>?`,
-		root, wdExhausted).Scan(&n))
-	return n
+	var count int
+	settleScan(db.QueryRow(`SELECT count(*)
+		FROM watchdog_cycles c
+		LEFT JOIN watchdog_drops d ON d.run = c.run
+		WHERE c.root=? AND coalesce(d.phase,'')=?
+		  AND c.state<>? AND c.state<>?
+		  AND c.fix_queue IS NOT NULL`,
+		root, phase, wdExhausted, wdLeft).Scan(&count))
+	return count
+}
+
+func getNextCycleNumber(root string) int {
+	mu.Lock()
+	defer mu.Unlock()
+	var highest int
+	settleScan(db.QueryRow(`SELECT coalesce(max(cycle), 0) FROM watchdog_cycles WHERE root=?`,
+		root).Scan(&highest))
+	return highest + 1
 }
 
 func dropOfRun(run string) (*dropFact, bool) {
@@ -956,14 +970,14 @@ func answerDrop(d *dropFact, conf Config, limit float64) error {
 	}
 
 	if back := poolBack(d.run); back > wdNow() {
-		wdSay(d.run, d.phase, "recorded", d.cause, spentCycles(root), limit, nil,
+		wdSay(d.run, d.phase, "recorded", d.cause, spentCycles(root, d.phase), limit, nil,
 			"every account is spent until "+time.Unix(int64(back), 0).Format("15:04")+
 				"; no fix is queued - the keeper resumes it then")
 		return nil
 	}
 
 	if networkRefused(d) {
-		wdSay(d.run, d.phase, "recorded", d.cause, spentCycles(root), limit, nil,
+		wdSay(d.run, d.phase, "recorded", d.cause, spentCycles(root, d.phase), limit, nil,
 			"this machine's network is refused or down (ingress network policy, or the product hosts stopped resolving); "+
 				"no fix is queued - code does not change a network")
 		return nil
@@ -972,12 +986,12 @@ func answerDrop(d *dropFact, conf Config, limit float64) error {
 	if d.cause == "limit:"+TicketBudgetRule {
 		queueID, holder := queueFreshResume(d)
 		if holder != nil {
-			wdSay(d.run, d.phase, "recorded", d.cause, spentCycles(root), limit, nil,
+			wdSay(d.run, d.phase, "recorded", d.cause, spentCycles(root, d.phase), limit, nil,
 				"the ticket is over timeouts.ticket and is held by "+holder.String()+
 					"; no fresh-budget resume is queued beside it")
 			return nil
 		}
-		wdSay(d.run, d.phase, "resumed", d.cause, spentCycles(root), limit, nil,
+		wdSay(d.run, d.phase, "resumed", d.cause, spentCycles(root, d.phase), limit, nil,
 			fmt.Sprintf("the ticket is over timeouts.ticket; resumed from %s on a fresh budget "+
 				"(renewal %d today, queue %d)", orDash(d.phase), budgetRenewals(d.name), queueID))
 		return nil
@@ -1002,12 +1016,13 @@ func answerDrop(d *dropFact, conf Config, limit float64) error {
 		}
 	}
 	evidenceText := strings.Join(d.evidence, "\n")
-	judge("run", d.run, d.name, "watchdog.drop", limit, float64(spentCycles(root)),
+	spent := spentCycles(root, d.phase)
+	judge("run", d.run, d.name, "watchdog.drop", limit, float64(spent),
 		"watchdog", d.cause+" at "+orDash(d.phase))
-	wdSay(d.run, d.phase, "detected", d.cause, spentCycles(root), limit, nil, evidenceText)
+	wdSay(d.run, d.phase, "detected", d.cause, spent, limit, nil, evidenceText)
 
 	if conf.str("watchdog", "fix_mode", "watchdogfix") == "off" {
-		wdSay(d.run, d.phase, "recorded", d.cause, spentCycles(root), limit, nil,
+		wdSay(d.run, d.phase, "recorded", d.cause, spent, limit, nil,
 			"engine repairs are off on this install (watchdog.fix_mode: off); the drop is reported, not repaired")
 		return nil
 	}
@@ -1052,12 +1067,13 @@ func startCycle(d *dropFact, root string, conf Config, limit float64) {
 		log.Printf("ammit: watchdog %s: cycle %d of %s is still %s", d.run, cycle.cycle, root, cycle.state)
 		return
 	}
-	spent := spentCycles(root)
+	spent := spentCycles(root, d.phase)
 	if limit > 0 && float64(spent) >= limit {
 		wdSetMeta("halted:"+d.run, wdNow())
-		if _, noted := wdMeta("exhausted:" + root); !noted {
-			wdSetMeta("exhausted:"+root, wdNow())
-			exhaustedMessage := fmt.Sprintf("watchdog cycle limit reached (%d/%.0f)", spent, limit)
+		exhaustedKey := "exhausted:" + root + ":" + orDash(d.phase)
+		if _, noted := wdMeta(exhaustedKey); !noted {
+			wdSetMeta(exhaustedKey, wdNow())
+			exhaustedMessage := fmt.Sprintf("watchdog cycle limit reached (%d/%.0f at %s)", spent, limit, orDash(d.phase))
 			wdSay(d.run, d.phase, wdExhausted, d.cause, spent, limit, nil, exhaustedMessage)
 			judge("run", d.run, d.name, "watchdog.exhausted", limit, float64(spent), "notify",
 				notifyCycle(conf, d.run, d.name, "WATCHDOG-EXHAUSTED", exhaustedMessage))
@@ -1065,8 +1081,8 @@ func startCycle(d *dropFact, root string, conf Config, limit float64) {
 			causeMetaKey := "exhausted_cause:" + root + ":" + d.phase + ":" + d.cause
 			if _, causeNoted := wdMeta(causeMetaKey); !causeNoted {
 				wdSetMeta(causeMetaKey, wdNow())
-				phaseExhaustedMessage := fmt.Sprintf("watchdog cycle limit already reached (%d/%.0f on chain %s); %s blocked at %s (%s) - left for a person",
-					spent, limit, shortRun(root), shortRun(d.run), orDash(d.phase), d.cause)
+				phaseExhaustedMessage := fmt.Sprintf("watchdog cycle limit already reached (%d/%.0f on chain %s at %s); %s blocked at %s (%s) - left for a person",
+					spent, limit, shortRun(root), orDash(d.phase), shortRun(d.run), orDash(d.phase), d.cause)
 				wdSay(d.run, d.phase, wdExhausted, d.cause, spent, limit, nil, phaseExhaustedMessage)
 				judge("run", d.run, d.name, "watchdog.exhausted", limit, float64(spent), "notify",
 					notifyCycle(conf, d.run, d.name, "WATCHDOG-EXHAUSTED", phaseExhaustedMessage))
@@ -1074,11 +1090,11 @@ func startCycle(d *dropFact, root string, conf Config, limit float64) {
 		}
 		return
 	}
-	cycleNumber := spent + 1
+	cycleNumber := getNextCycleNumber(root)
 	now := wdNow()
 	if handsOff(conf) {
 
-		wdSay(d.run, d.phase, "recorded", d.cause, cycleNumber-1, limit, nil,
+		wdSay(d.run, d.phase, "recorded", d.cause, spent, limit, nil,
 			"[hands off] the drop is recorded and no fix was queued: actions.enforce is off")
 		return
 	}
@@ -1107,7 +1123,7 @@ func startCycle(d *dropFact, root string, conf Config, limit float64) {
 	branch := fmt.Sprintf("watchdog/%s-%d", shortRun(root), cycleNumber)
 	id, holder, err := openCycle(d, root, cycleNumber, wdFixing, branch, sql.NullString{}, sql.NullFloat64{}, now)
 	if holder != nil {
-		wdSay(d.run, d.phase, "recorded", d.cause, cycleNumber-1, limit, nil,
+		wdSay(d.run, d.phase, "recorded", d.cause, spent, limit, nil,
 			"the ticket is held by "+holder.String()+"; no fix cycle is opened - the holder answers it")
 		return
 	}
@@ -1219,7 +1235,7 @@ func resumeWithoutFix(d *dropFact, root string, limit float64, why string) bool 
 			d.phase = resumeFrom(facts)
 		}
 	}
-	spent := spentCycles(root)
+	spent := spentCycles(root, d.phase)
 	queueID, holder := queueUnderAction(d.name, "watchdog", d.run, resumePayload(d.run, d, false))
 	if holder != nil {
 		wdSay(d.run, d.phase, "recorded", d.cause, spent, limit, nil,
