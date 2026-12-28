@@ -313,6 +313,25 @@ func forwardPhase(phases []flowPhase, i int) bool {
 }
 
 func resumeFrom(f *runFacts) string {
+	return notBeforeReplay(f, resumeFromRecord(f))
+}
+
+func notBeforeReplay(f *runFacts, phase string) string {
+	if !f.replayKnown || f.replayFrom == "" || phase == "" {
+		return phase
+	}
+	for _, flowStep := range runnablePhases(f.phases) {
+		switch flowStep.ID {
+		case f.replayFrom:
+			return phase
+		case phase:
+			return f.replayFrom
+		}
+	}
+	return phase
+}
+
+func resumeFromRecord(f *runFacts) string {
 	frontier := frontierFrom(f)
 	if frontier == "" {
 		frontier = redoFrom(f)
