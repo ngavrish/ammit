@@ -1695,7 +1695,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 			if later := supersededBy(drop.name, c.run, droppedAt(c.run, c.started)); later != "" {
 				why := "superseded by a later run " + later + " of " + drop.name +
 					": the ticket was started over, so the dropped run is not resumed"
-				noteSkip("withdraw", withdraw(c.fixQueue))
+				noteSkip("stopFixQueue", stopFixQueue(c, conf, why))
 				wdMove(c.id, wdLeft, "why=?", why)
 				wdSay(c.run, drop.phase, wdLeft, drop.cause, c.cycle, limit, c.prs, why)
 				return nil
@@ -1703,6 +1703,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 		}
 	}
 	fail := func(why string) {
+		noteSkip("stopFixQueue", stopFixQueue(c, conf, why))
 		wdMove(c.id, wdFailed, "why=?", why)
 		wdSay(c.run, drop.phase, wdFailed, drop.cause, c.cycle, limit, c.prs, why)
 		judge("run", c.run, drop.name, "watchdog.cycle", limit, float64(c.cycle), "failed", why)
@@ -1714,7 +1715,7 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 	case wdFixing:
 
 		if run := replayOf(drop.name, c.run, c.started); run != "" {
-			noteSkip("withdraw", withdraw(c.fixQueue))
+			noteSkip("stopFixQueue", stopFixQueue(c, conf, "the dropped run was resumed outside this cycle as "+run))
 			wdMove(c.id, wdResumed, "resumed_run=?", run)
 			wdSay(c.run, drop.phase, wdResumed, drop.cause, c.cycle, limit, nil,
 				"the dropped run was resumed outside this cycle as "+run+"; the cycle follows it")
@@ -2370,6 +2371,46 @@ func withdraw(row sql.NullInt64) error {
 	defer mu.Unlock()
 	logExec(db.Exec(`UPDATE queue SET state='done', finished=? WHERE id=? AND state='waiting'`,
 		wdNow(), row.Int64))
+	return nil
+}
+
+func stopFixQueue(cycleItem wdCycle, conf Config, why string) error {
+	if !cycleItem.fixQueue.Valid {
+		return skipped("the cycle has no fix queue row to stop")
+	}
+	noteSkip("withdraw", withdraw(cycleItem.fixQueue))
+	fixRun, ended, _, started := queueOutcome(cycleItem.fixQueue)
+	if fixRun == "" {
+		if started > 0 && !handsOff(conf) {
+			mu.Lock()
+			logExec(db.ExecContext(context.Background(),
+				`UPDATE queue SET state='done', finished=? WHERE id=? AND state='running' AND coalesce(run,'') = ''`,
+				wdNow(), cycleItem.fixQueue.Int64))
+			mu.Unlock()
+			return nil
+		}
+		return skipped("the fix queue row had no started run")
+	}
+	if ended {
+		return skipped("the fix run already finished")
+	}
+	var fixName string
+	mu.Lock()
+	settleScan(db.QueryRowContext(context.Background(),
+		`SELECT coalesce(nullif(r.name,''), q.name, '') FROM queue q LEFT JOIN runs r ON r.run = q.run WHERE q.id=?`,
+		cycleItem.fixQueue.Int64).Scan(&fixName))
+	mu.Unlock()
+	stopContext := map[string]string{"run": fixRun, "name": fixName}
+	for field, fieldValue := range contextOf(conf, fixRun) {
+		if stopContext[field] == "" {
+			stopContext[field] = fieldValue
+		}
+	}
+	stopOutcome := act("stop_run", conf, stopContext)
+	judge("run", fixRun, fixName, "watchdog.cycle", 0, 0, "stop_run", stopOutcome)
+	if !handsOff(conf) && endsRun(conf, "stop_run") {
+		finish(fixRun, "BLOCKED", "ammit watchdog: "+why)
+	}
 	return nil
 }
 
