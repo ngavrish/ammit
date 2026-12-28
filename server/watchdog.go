@@ -2295,7 +2295,7 @@ func budgetRenewals(name string) int {
 }
 
 func resumePayload(run string, d *dropFact, fresh bool) string {
-	resumeRequest := map[string]any{"key": d.name, "rerun": "resume", "source_run": run}
+	resumeRequest := map[string]any{"key": d.name, "rerun": "resume", "source_run": resumeSource(run, d.phase)}
 	if fresh {
 		resumeRequest["fresh_budget"] = true
 	}
@@ -2313,6 +2313,21 @@ func resumePayload(run string, d *dropFact, fresh bool) string {
 	}
 	payload, _ := json.Marshal(resumeRequest)
 	return string(payload)
+}
+
+func resumeSource(run, phase string) string {
+	var from, source string
+	var reached int
+	mu.Lock()
+	settleScan(db.QueryRow(`SELECT coalesce((payload->>'from_phase'),''), coalesce((payload->>'source_run'),'')
+	             FROM events WHERE run=? AND kind='replay' ORDER BY id DESC LIMIT 1`, run).Scan(&from, &source))
+	settleScan(db.QueryRow(`SELECT count(*) FROM events WHERE run=? AND kind='phase_start' AND phase=?`,
+		run, phase).Scan(&reached))
+	mu.Unlock()
+	if source == "" || phase == "" || from != phase || reached > 0 {
+		return run
+	}
+	return source
 }
 
 func startAnswer(name string, started float64) string {
