@@ -508,7 +508,7 @@ var bugsCounted = regexp.MustCompile(`\b[1-9]\d* bug`)
 var passCounts = regexp.MustCompile(`\b(\d+)(?: of |/)(\d+) (?:claims|test cases|scenarios) passed\b`)
 
 func dataGapsOnly(summary string) bool {
-	if dataGapsSummary.MatchString(summary) {
+	if dataGapsSummary.MatchString(criteriaGapsNote.ReplaceAllString(summary, "")) {
 		return true
 	}
 	if !criteriaGapsNote.MatchString(summary) || bugsCounted.MatchString(summary) {
