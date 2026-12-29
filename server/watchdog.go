@@ -505,11 +505,24 @@ var criteriaGapsNote = regexp.MustCompile(
 
 var bugsCounted = regexp.MustCompile(`\b[1-9]\d* bug`)
 
+// passCounts finds every "X of Y claims/test cases passed" and "X/Y scenarios
+// passed" count in a summary. The criteria note only says why the criteria did
+// not pass; a red test case or an unproven claim is not explained by it.
+var passCounts = regexp.MustCompile(`\b(\d+)(?: of |/)(\d+) (?:claims|test cases|scenarios) passed\b`)
+
 func dataGapsOnly(summary string) bool {
 	if dataGapsSummary.MatchString(summary) {
 		return true
 	}
-	return criteriaGapsNote.MatchString(summary) && !bugsCounted.MatchString(summary)
+	if !criteriaGapsNote.MatchString(summary) || bugsCounted.MatchString(summary) {
+		return false
+	}
+	for _, count := range passCounts.FindAllStringSubmatch(summary, -1) {
+		if count[1] != count[2] {
+			return false
+		}
+	}
+	return true
 }
 
 func outlivedSessionCut(f *runFacts, cut judgementFact) bool {
