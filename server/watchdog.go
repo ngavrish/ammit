@@ -99,6 +99,7 @@ type phaseRecord struct {
 	failed       bool
 	lastText     string
 	lastError    string
+	endedAt      map[string]float64
 }
 
 func (p *phaseRecord) verdict() string {
@@ -138,6 +139,7 @@ type runFacts struct {
 	replayFrom                        string
 	replayKnown                       bool
 	judgements                        []judgementFact
+	greenAt                           map[string]float64
 
 	newer []float64
 
@@ -148,11 +150,11 @@ type runFacts struct {
 
 type judgementFact struct {
 	scope, rule, action, subject string
-	threshold, observed          float64
+	threshold, observed, at      float64
 }
 
 func readRunFacts(run string) (*runFacts, error) {
-	facts := &runFacts{run: run, rec: map[string]*phaseRecord{}}
+	facts := &runFacts{run: run, rec: map[string]*phaseRecord{}, greenAt: map[string]float64{}}
 	mu.Lock()
 	defer mu.Unlock()
 	var name, verdict, summary sql.NullString
@@ -194,19 +196,20 @@ func readRunFacts(run string) (*runFacts, error) {
 	                         coalesce(jnum(payload->'failed'), 0),
 	                         coalesce(jnum(payload->'ok'), 1),
 	                         coalesce((payload->>'error'),''),
-	                         coalesce(substr((payload->>'text'),1,600),'')
+	                         coalesce(substr((payload->>'text'),1,600),''), coalesce(at,0)
 	                       FROM events WHERE run=? AND kind IN ('phase_start','phase_end','gate')
 	                       ORDER BY at, id`, run)
 	if err == nil {
 		for eventRows.Next() {
 			var phase, branch, kind, verdict, errText, text string
 			var failed, ok any
-			if eventRows.Scan(&phase, &branch, &kind, &verdict, &failed, &ok, &errText, &text) != nil || phase == "" {
+			var at float64
+			if eventRows.Scan(&phase, &branch, &kind, &verdict, &failed, &ok, &errText, &text, &at) != nil || phase == "" {
 				continue
 			}
 			record := facts.rec[phase]
 			if record == nil {
-				record = &phaseRecord{verdicts: map[string]string{}}
+				record = &phaseRecord{verdicts: map[string]string{}, endedAt: map[string]float64{}}
 				facts.rec[phase] = record
 			}
 			switch kind {
@@ -216,8 +219,12 @@ func readRunFacts(run string) (*runFacts, error) {
 				record.ends++
 				record.failed = truthy(failed) || falsy(ok) || errText != ""
 				record.lastError, record.lastText = errText, text
+				record.endedAt[branch] = at
 			case "gate":
 				record.verdicts[branch] = strings.ToLower(verdict)
+				if record.verdicts[branch] == "green" {
+					facts.greenAt[branch] = at
+				}
 			}
 		}
 		_ = eventRows.Err()
@@ -247,7 +254,7 @@ func laterStarts(name, run string, after float64) []float64 {
 
 func judgementsOf(run string) []judgementFact {
 	judgementRows, err := db.Query(`SELECT scope, rule, action, coalesce(subject,''),
-	                         coalesce(threshold,0), coalesce(observed,0)
+	                         coalesce(threshold,0), coalesce(observed,0), coalesce(at,0)
 	                       FROM judgements WHERE run=? ORDER BY id`, run)
 	if err != nil {
 		return nil
@@ -256,7 +263,7 @@ func judgementsOf(run string) []judgementFact {
 	var out []judgementFact
 	for judgementRows.Next() {
 		var j judgementFact
-		if judgementRows.Scan(&j.scope, &j.rule, &j.action, &j.subject, &j.threshold, &j.observed) == nil {
+		if judgementRows.Scan(&j.scope, &j.rule, &j.action, &j.subject, &j.threshold, &j.observed, &j.at) == nil {
 			out = append(out, j)
 		}
 	}
@@ -497,11 +504,27 @@ func dataGapsOnly(summary string) bool {
 	return dataGapsSummary.MatchString(summary)
 }
 
+func outlivedSessionCut(f *runFacts, cut judgementFact) bool {
+	if cut.scope != "runner" || !strings.HasPrefix(cut.rule, "sessions.") {
+		return false
+	}
+	subject := strings.Split(cut.subject, " ")
+	if len(subject) < 2 {
+		return false
+	}
+	phase, branch := subject[0], subject[1]
+	record := f.rec[phase]
+	if record == nil || record.endedAt[branch] <= cut.at {
+		return false
+	}
+	return max(f.greenAt[branch], f.greenAt[""]) > record.endedAt[branch]
+}
+
 func causeOf(f *runFacts, conf Config, d *dropFact) string {
 
 	for index := len(f.judgements) - 1; index >= 0; index-- {
 		judgement := f.judgements[index]
-		if judgement.scope == "hand" {
+		if judgement.scope == "hand" || outlivedSessionCut(f, judgement) {
 			continue
 		}
 		if stops(judgement.action) || endsRun(conf, judgement.action) || judgement.action == "stop_branch" ||
