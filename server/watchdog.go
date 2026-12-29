@@ -500,8 +500,16 @@ func classifyDrop(f *runFacts, conf Config) (*dropFact, string) {
 var dataGapsSummary = regexp.MustCompile(
 	`^\s*\d+/\d+ scenarios passed((, \d+ (unverified|no data on the stand|DATA NOT FOUND))+); no bug drafts\.?\s*$`)
 
+var criteriaGapsNote = regexp.MustCompile(
+	`; \d+ of \d+ acceptance criteria not passed \((?:PASS|DATA NOT FOUND)(?:, (?:PASS|DATA NOT FOUND))*\)\s*$`)
+
+var bugsCounted = regexp.MustCompile(`\b[1-9]\d* bug`)
+
 func dataGapsOnly(summary string) bool {
-	return dataGapsSummary.MatchString(summary)
+	if dataGapsSummary.MatchString(summary) {
+		return true
+	}
+	return criteriaGapsNote.MatchString(summary) && !bugsCounted.MatchString(summary)
 }
 
 func outlivedSessionCut(f *runFacts, cut judgementFact) bool {
