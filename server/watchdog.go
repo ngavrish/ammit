@@ -505,9 +505,6 @@ var criteriaGapsNote = regexp.MustCompile(
 
 var bugsCounted = regexp.MustCompile(`\b[1-9]\d* bug`)
 
-// passCounts finds every "X of Y claims/test cases passed" and "X/Y scenarios
-// passed" count in a summary. The criteria note only says why the criteria did
-// not pass; a red test case or an unproven claim is not explained by it.
 var passCounts = regexp.MustCompile(`\b(\d+)(?: of |/)(\d+) (?:claims|test cases|scenarios) passed\b`)
 
 func dataGapsOnly(summary string) bool {
