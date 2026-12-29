@@ -1382,9 +1382,11 @@ func fixTask(d *dropFact, root string, n int, branch string, conf Config) string
 	if url := conf.str("context", "ammit", ""); url != "" {
 		fmt.Fprintf(&b, "Full history: GET %s/watchdog?run=%s\n", url, root)
 	}
-	fmt.Fprintf(&b, "Fix the cause in code, config, card or stand and open ONE pull request "+
-		"per repository on head branch %s. Never edit the dropped run's artefacts and never "+
-		"weaken a gate.\n", branch)
+	fmt.Fprintf(&b, "Fix the root producer or logic defect in code, config, card or stand and open ONE pull request "+
+		"per repository on head branch %s. Never patch symptoms with one-off gate/linter exemptions, never "+
+		"edit the dropped run's artefacts, and never weaken a gate. Before pushing, run the entire failing "+
+		"gate/tool suite (not just one isolated check) against a copy of the dropped run's inputs so all "+
+		"sibling or truncated findings (+N more) are fixed in this single PR.\n", branch)
 	return strings.NewReplacer("'", "’", "{", "(", "}", ")").Replace(b.String())
 }
 
@@ -1817,6 +1819,10 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 		if fixStillOpening(c, conf) {
 			return skipped("the fix run is still running and may open another PR on " + c.branch)
 		}
+		if reason := rejectedFixReason(c, prs, drop.name, conf); reason != "" {
+			fail(reason)
+			return nil
+		}
 		mergeReplies := []string{}
 		manualMerge := mergeManual("", conf.str("commands", "watchdog_merge", ""))
 		for _, pullRequest := range prs {
@@ -2085,6 +2091,41 @@ func fixEnded(c wdCycle) (bool, string) {
 	settleScan(db.QueryRow(`SELECT q.run, r.finished FROM queue q LEFT JOIN runs r ON r.run = q.run
 	             WHERE q.id=?`, c.fixQueue.Int64).Scan(&run, &finished))
 	return finished.Valid, run.String
+}
+
+func closeOpenPRs(prs []prView, run, name string, conf Config) []string {
+	closedReplies := []string{}
+	for _, pullRequest := range prs {
+		state := strings.ToUpper(pullRequest.State)
+		if state == "MERGED" || state == "CLOSED" {
+			continue
+		}
+		closed := act("watchdog_close_pr", conf, map[string]string{"pr": pullRequest.URL, "run": run, "name": name})
+		closedReplies = append(closedReplies, pullRequest.URL+": "+closed)
+	}
+	return closedReplies
+}
+
+func rejectedFixReason(c wdCycle, prs []prView, name string, conf Config) string {
+	if !c.fixQueue.Valid {
+		return ""
+	}
+	ended, fixRun := fixEnded(c)
+	if !ended {
+		closedReplies := closeOpenPRs(prs, c.run, name, conf)
+		return "fix run " + orDash(shortRun(fixRun)) + " did not finish within timeouts.watchdog_fix; closed PR(s): " +
+			orDash(strings.Join(closedReplies, "; "))
+	}
+	if fixRun == "" {
+		return ""
+	}
+	_, _, fixVerdict := runOutcome(fixRun)
+	if wdGreen[strings.ToUpper(fixVerdict)] {
+		return ""
+	}
+	closedReplies := closeOpenPRs(prs, c.run, name, conf)
+	return "fix run " + shortRun(fixRun) + " ended " + orDash(fixVerdict) + " on " + c.branch +
+		"; closed PR(s): " + orDash(strings.Join(closedReplies, "; "))
 }
 
 func fixStillOpening(c wdCycle, conf Config) bool {
