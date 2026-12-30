@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -1089,7 +1090,7 @@ func answerDrop(d *dropFact, conf Config, limit float64) error {
 		"watchdog", d.cause+" at "+orDash(d.phase))
 	wdSay(d.run, d.phase, "detected", d.cause, spent, limit, nil, evidenceText)
 
-	if conf.str("watchdog", "fix_mode", "watchdogfix") == "off" {
+	if !watchdogFixEnabled(conf) {
 		wdSay(d.run, d.phase, "recorded", d.cause, spent, limit, nil,
 			"engine repairs are off on this install (watchdog.fix_mode: off); the drop is reported, not repaired")
 		return nil
@@ -1129,7 +1130,15 @@ func stoppedByHand(f *runFacts) (string, bool) {
 
 const TicketBudgetRule = "timeouts.ticket"
 
+func watchdogFixEnabled(conf Config) bool {
+	return os.Getenv("AMMIT_WATCHDOG_FIX") == "1" && conf.str("watchdog", "fix_mode", "off") != "off"
+}
+
 func startCycle(d *dropFact, root string, conf Config, limit float64) {
+	if !watchdogFixEnabled(conf) {
+		log.Printf("ammit: watchdog %s: engine repairs disabled; cycle not started", d.run)
+		return
+	}
 	for _, cycle := range wdCycles(`root=? AND state IN ('`+strings.Join(wdMoving, "','")+`')`, root) {
 
 		log.Printf("ammit: watchdog %s: cycle %d of %s is still %s", d.run, cycle.cycle, root, cycle.state)
@@ -1404,7 +1413,7 @@ func queueFix(id int64, d *dropFact, root string, n int, branch string, conf Con
 	fixKey := fmt.Sprintf("WD-%s-%d", shortRun(root), n)
 	task := fixTask(d, root, n, branch, conf)
 	payload, _ := json.Marshal(map[string]string{
-		"key": fixKey, "mode": conf.str("watchdog", "fix_mode", "watchdogfix"), "task": task})
+		"key": fixKey, "mode": conf.str("watchdog", "fix_mode", "off"), "task": task})
 	mu.Lock()
 	txn, err := db.BeginTx(context.Background(), nil)
 	if err == nil {
@@ -1778,7 +1787,9 @@ func stepCycle(c wdCycle, conf Config, limit float64) error {
 		wdSay(c.run, drop.phase, wdFailed, drop.cause, c.cycle, limit, c.prs, why)
 		judge("run", c.run, drop.name, "watchdog.cycle", limit, float64(c.cycle), "failed", why)
 
-		startCycle(drop, c.root, conf, limit)
+		if watchdogFixEnabled(conf) {
+			startCycle(drop, c.root, conf, limit)
+		}
 	}
 	since := c.entered
 	switch c.state {

@@ -156,7 +156,7 @@ func haltUnresumableReportRules(ticket string, facts *runFacts, phase string, co
 	if drop != nil && !networkRefused(drop) {
 		root, _ := rootOf(facts.run)
 		limit, capped := watchdogCap(conf)
-		if capped && conf.str("watchdog", "fix_mode", "watchdogfix") != "off" && float64(spentCycles(root, drop.phase)) < limit {
+		if capped && watchdogFixEnabled(conf) && float64(spentCycles(root, drop.phase)) < limit {
 			wdSetMeta("escalated:"+facts.run, wdNow())
 			drop.evidence = append(drop.evidence,
 				"keeper refused a bare reportrules resume for "+facts.run+" and opened a watchdog fix instead")
@@ -236,7 +236,7 @@ func handToFixer(ticket string, f *runFacts, phase string, conf Config) bool {
 		"handed to the watchdog as a fix instead of another resume", ticket, shortRun(prev),
 		shortRun(f.run), blocked)
 	limit, capped := watchdogCap(conf)
-	if !capped || conf.str("watchdog", "fix_mode", "watchdogfix") == "off" {
+	if !capped || !watchdogFixEnabled(conf) {
 		note += " - but the fixer is off (loops.laps_watchdog unset or watchdog.fix_mode off); left for a person"
 		judge("run", f.run, ticket, "keeper.escalate", 2, 2, "notify", note)
 		store(event{"kind": "keeper", "run": f.run, "text": note})
