@@ -539,7 +539,29 @@ func outlivedSessionCut(f *runFacts, cut judgementFact) bool {
 	return max(f.greenAt[branch], f.greenAt[""]) > record.endedAt[branch]
 }
 
+const (
+	runClockRule    = "timeouts.run"
+	cancelledByTime = "Flow exceeded "
+	killedByTime    = "Hard stop: the flow outlived its "
+)
+
+func endedByRunClock(summary string) bool {
+	summary = strings.TrimSpace(summary)
+	return strings.HasPrefix(summary, cancelledByTime) || strings.HasPrefix(summary, killedByTime)
+}
+
 func causeOf(f *runFacts, conf Config, d *dropFact) string {
+
+	if endedByRunClock(f.summary) {
+		for index := len(f.judgements) - 1; index >= 0; index-- {
+			if judgement := f.judgements[index]; judgement.rule == runClockRule {
+				d.evidence = append(d.evidence, fmt.Sprintf("judgement %s on %s: %.0f against %.0f -> %s",
+					judgement.rule, orDash(judgement.subject), judgement.observed, judgement.threshold, judgement.action))
+				break
+			}
+		}
+		return "limit:" + runClockRule
+	}
 
 	for index := len(f.judgements) - 1; index >= 0; index-- {
 		judgement := f.judgements[index]
@@ -1052,6 +1074,10 @@ func answerDrop(d *dropFact, conf Config, limit float64) error {
 			why := d.cause + " at " + orDash(d.phase) + ": the run stopped for the stand's moment " +
 				"(no heartbeat, the process gone, the runner's stream broken, or ammit not answering it), " +
 				"which no code change answers"
+			if d.cause == "limit:"+runClockRule {
+				why = d.cause + " at " + orDash(d.phase) + ": the run was cancelled when its clock ran out; " +
+					"it resumes once on a new clock, and a second drop at the same phase opens a fix run"
+			}
 			if resumeWithoutFix(d, root, limit, why) {
 				return skipped("the run was resumed without a fix; the resume carries the cycle")
 			}
@@ -1336,7 +1362,7 @@ func transientDrop(d *dropFact) bool {
 	settleScan(db.QueryRow(`SELECT coalesce(summary,'') FROM runs WHERE run=?`, d.run).Scan(&summary))
 	mu.Unlock()
 	summary = strings.TrimSpace(summary)
-	if strings.HasPrefix(summary, streamBroke) {
+	if strings.HasPrefix(summary, streamBroke) || strings.HasPrefix(summary, cancelledByTime) {
 		return true
 	}
 	for _, unanswered := range ammitUnanswered {
