@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -2674,11 +2675,27 @@ func outageHostsOf(run string) []string {
 func outageHostsDown(run string) []string {
 	var down []string
 	for _, host := range outageHostsOf(run) {
-		if _, reachable := netProbe(host + ":443"); !reachable {
+		if !hostAnswers(host) {
 			down = append(down, host)
 		}
 	}
 	return down
+}
+
+func hostAnswers(host string) bool {
+	if _, _, err := net.SplitHostPort(host); err != nil {
+		_, reachable := netProbe(host + ":443")
+		return reachable
+	}
+	dialer := net.Dialer{Timeout: 10 * time.Second}
+	conn, err := dialer.DialContext(context.Background(), "tcp", host)
+	if err != nil {
+		return false
+	}
+	if closed := conn.Close(); closed != nil {
+		log.Printf("ammit: closing the probe connection failed: %v", closed)
+	}
+	return true
 }
 
 func networkRefused(d *dropFact) bool {
