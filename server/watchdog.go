@@ -487,6 +487,9 @@ func classifyDrop(f *runFacts, conf Config) (*dropFact, string) {
 		!strings.Contains(f.summary, "ran out") {
 		return nil, "verdict FAIL: every red a confirmed product defect"
 	}
+	if f.runEnd && f.verdict == "BLOCKED" && dataGapsOnly(f.summary) {
+		return nil, "verdict BLOCKED on data gaps only (" + f.summary + "): no flow defect to fix"
+	}
 	if fix := conf.str("watchdog", "fix_mode", "watchdogfix"); f.mode == fix {
 		return nil, "a watchdog fix run"
 	}
@@ -511,14 +514,11 @@ func classifyDrop(f *runFacts, conf Config) (*dropFact, string) {
 	}
 	drop.cause = causeOf(f, conf, drop)
 
-	if drop.cause == "verdict:blocked" && dataGapsOnly(f.summary) {
-		return nil, "verdict BLOCKED on data gaps only (" + f.summary + "): no flow defect to fix"
-	}
 	return drop, ""
 }
 
 var dataGapsSummary = regexp.MustCompile(
-	`^\s*\d+/\d+ scenarios passed((, \d+ (unverified|no data on the stand|DATA NOT FOUND))+); no bug drafts\.?\s*$`)
+	`^\s*\d+/\d+ scenarios passed((, \d+ (unverified|no data on the stand|DATA NOT FOUND|ACCESS DENIED))+); no bug drafts\.?\s*$`)
 
 func dataGapsOnly(summary string) bool {
 	return dataGapsSummary.MatchString(summary)
