@@ -85,6 +85,12 @@ func keepOne(ticket string, conf Config) error {
 	if err != nil {
 		return fmt.Errorf("its record could not be read: %w", err)
 	}
+	if facts.runEnd && facts.verdict == "BLOCKED" && dataGapsOnly(summary) {
+		return skipped("the run ended BLOCKED on data gaps only: no resume changes a stand's data")
+	}
+	if facts.verdict == "BLOCKED" && reportNotified(facts) {
+		return skipped("its report is already published and held for a person's approval")
+	}
 
 	if _, byHand := stoppedByHand(facts); byHand {
 		return skipped("a person stopped it")
@@ -134,6 +140,13 @@ func keepOne(ticket string, conf Config) error {
 	store(event{"kind": "keeper", "run": run, "text": note})
 	log.Printf("ammit: %s", note)
 	return nil
+}
+
+func reportNotified(facts *runFacts) bool {
+	if facts == nil || !facts.runEnd {
+		return false
+	}
+	return facts.rec["publish"].succeeded() && facts.rec["notifying"].succeeded()
 }
 
 func blockedKey(summary, phase string) string {
